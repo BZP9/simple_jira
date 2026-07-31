@@ -6,6 +6,7 @@ import {
   busyIntervals, nextFreeSlot, fitSessionAroundBusy,
   hhmmFromMinutes, minutesFromHHMM
 } from "./services/worklog.js";
+import { createDamped } from "./services/damp.js";
 
 let selectedTicket = null;
 let loggedMinutesToday = 0;
@@ -682,7 +683,10 @@ function scheduleWorklogLoad(date, forceRefresh = false) {
   // Increment request ID to invalidate any in-flight requests
   const requestId = ++currentRequestId;
 
-  // Clear display immediately to prevent stale data
+  // Clear display immediately to prevent stale data. hoursPending keeps the
+  // NUMBER from following this zero: it is a placeholder until the load lands,
+  // and following it is what made browsing dates bounce value -> 0 -> value.
+  hoursPending = true;
   loggedMinutesToday = 0;
   loggedWorklogs = [];
   updateHoursDisplay();
@@ -925,6 +929,8 @@ async function handleLogout() {
   elements.jiraDomain.value = "";
   elements.jiraEmail.value = "";
   elements.jiraToken.value = "";
+  hoursPending = false;
+  dampedHours.set(0);
   loggedMinutesToday = 0;
   loggedWorklogs = [];
   selectedTicket = null;
@@ -943,6 +949,7 @@ async function handleRefresh() {
   await clearWorklogCache();
 
   // Reset current state
+  hoursPending = false;
   loggedMinutesToday = 0;
   loggedWorklogs = [];
   updateHoursDisplay();
@@ -1016,21 +1023,44 @@ function targetToleranceMinutes(entryCount) {
   return 2 * wiggleMaxMinutes * Math.max(1, entryCount);
 }
 
-function updateHoursDisplay() {
+// The logged total is damped rather than snapped.
+//
+// Browsing dates zeroes the total while the next day loads, so the readout was
+// jumping value -> 0 -> value on every step. Two changes: while a load is in
+// flight the display HOLDS its last value instead of following the reset
+// (hoursPending), and when a real value does arrive the number eases toward it
+// instead of cutting. The bar and the aurora fill ride the same eased value,
+// so they stop flickering together.
+let hoursPending = false;      // a load is in flight; the zero is not real
+const dampedHours = createDamped(minutes => renderHours(minutes));
+const dampedMonthLogged = createDamped(minutes => {
+  elements.monthLogged.textContent = formatMinutes(Math.round(minutes));
+});
+// Sign lives in the renderer, so nothing else writes this element — two
+// writers on one node is how an eased value ends up flickering against a
+// snapped one.
+const dampedMonthLeft = createDamped(minutes => {
+  const rounded = Math.round(minutes);
+  elements.monthLeft.textContent = rounded >= 0
+    ? formatMinutes(rounded)
+    : `+${formatMinutes(Math.abs(rounded))}`;
+});
+
+/** Everything derived from the total, drawn at an arbitrary (eased) value. */
+function renderHours(minutes) {
   const targetMinutes = dailyHoursTarget * 60;
+  const rounded = Math.round(minutes);
 
-  elements.loggedHours.textContent = formatMinutes(loggedMinutesToday);
+  elements.loggedHours.textContent = formatMinutes(rounded);
 
-  const remaining = targetMinutes - loggedMinutesToday;
+  const remaining = targetMinutes - rounded;
   const tolerance = targetToleranceMinutes(loggedWorklogs.length);
-  const metWithinMargin = loggedMinutesToday >= targetMinutes - tolerance;
+  const metWithinMargin = rounded >= targetMinutes - tolerance;
 
   if (remaining <= 0) {
-    // Over target — show excess
     elements.remainingHours.textContent = `+${formatMinutes(Math.abs(remaining))}`;
     elements.remainingHours.style.color = "#57e2b0";
   } else if (metWithinMargin) {
-    // Within the wiggle margin — effectively done for the day
     elements.remainingHours.textContent = `${formatMinutes(remaining)} ✓`;
     elements.remainingHours.style.color = "#57e2b0";
   } else {
@@ -1038,22 +1068,45 @@ function updateHoursDisplay() {
     elements.remainingHours.style.color = "";
   }
 
-  // Update target progress bar
   if (elements.targetBarFill) {
     const pct = targetMinutes > 0
-      ? Math.max(0, Math.min(100, (loggedMinutesToday / targetMinutes) * 100))
+      ? Math.max(0, Math.min(100, (minutes / targetMinutes) * 100))
       : 0;
     elements.targetBarFill.style.width = `${pct}%`;
     elements.targetBarFill.classList.toggle("met", metWithinMargin);
   }
 
-  // Drive the aurora's intensity from how full the day is (dim when empty,
-  // vivid near/at target). Uncapped a bit above 1 so overtime keeps glowing
-  // rather than plateauing right at the target.
+  // Aurora intensity rides the eased value too, so it breathes with the number
+  // rather than stepping.
   const auroraFill = targetMinutes > 0
-    ? Math.max(0, Math.min(1.2, loggedMinutesToday / targetMinutes))
+    ? Math.max(0, Math.min(1.2, minutes / targetMinutes))
     : 0;
   document.documentElement.style.setProperty("--aurora-fill", auroraFill.toFixed(3));
+}
+
+/** Call after the total settles to a known value. */
+function settleHours() {
+  hoursPending = false;
+  dampedHours.release(loggedMinutesToday);
+  updateHoursDisplay();
+}
+
+function updateHoursDisplay() {
+  const targetMinutes = dailyHoursTarget * 60;
+
+  // While a load is in flight the zeroed total is a placeholder, not a fact —
+  // holding the last value is what stops the bounce when browsing dates.
+  if (hoursPending) {
+    dampedHours.hold();
+  } else {
+    dampedHours.to(loggedMinutesToday);
+  }
+
+  const remaining = targetMinutes - loggedMinutesToday;
+  const tolerance = targetToleranceMinutes(loggedWorklogs.length);
+  const metWithinMargin = loggedMinutesToday >= targetMinutes - tolerance;
+
+  void remaining; void metWithinMargin; // drawn by renderHours from the eased value
 
   // Update monthly summary from cache
   updateMonthSummary();
@@ -1122,13 +1175,14 @@ async function updateMonthSummary() {
   elements.monthLoggedLabel.textContent = `${monthLabel} logged:`;
   elements.monthLeftLabel.textContent = `${monthLabel} left:`;
 
-  elements.monthLogged.textContent = formatMinutes(totalLoggedMinutes);
+  // Same rule as the daily total: the month figure is recomputed from cache on
+  // every refresh, so it stepped visibly. Ease it.
+  dampedMonthLogged.to(totalLoggedMinutes);
 
+  dampedMonthLeft.to(monthLeftMinutes);
   if (monthLeftMinutes >= 0) {
-    elements.monthLeft.textContent = formatMinutes(monthLeftMinutes);
     elements.monthLeft.style.color = "";
   } else {
-    elements.monthLeft.textContent = `+${formatMinutes(Math.abs(monthLeftMinutes))}`;
     elements.monthLeft.style.color = "#57e2b0";
   }
 }
@@ -1421,7 +1475,7 @@ async function loadWorklogsForDate(date, forceRefresh = false, requestId = null)
       if (requestId !== currentRequestId) return;
       loggedMinutesToday = cached.totalMinutes;
       loggedWorklogs = [...cached.worklogs]; // Copy array to avoid reference issues
-      updateHoursDisplay();
+      settleHours();
       // Recalculate start time based on cached worklogs if a ticket is selected
       if (selectedTicket) {
         setSmartStartTime();
@@ -1482,7 +1536,7 @@ async function loadWorklogsForDate(date, forceRefresh = false, requestId = null)
       if (requestId !== currentRequestId) return;
       loggedMinutesToday = 0;
       loggedWorklogs = [];
-      updateHoursDisplay();
+      settleHours();
       showWorklogLoadStatus("No tickets tracked - search and select tickets", "info");
       return;
     }
@@ -1510,7 +1564,7 @@ async function loadWorklogsForDate(date, forceRefresh = false, requestId = null)
     // Update UI
     loggedWorklogs = worklogs;
     loggedMinutesToday = totalMinutes;
-    updateHoursDisplay();
+    settleHours();
 
     // Recalculate start time based on new date's worklogs if a ticket is selected
     if (selectedTicket) {
@@ -1532,7 +1586,7 @@ async function loadWorklogsForDate(date, forceRefresh = false, requestId = null)
     console.error("Error loading worklogs:", err);
     loggedMinutesToday = 0;
     loggedWorklogs = [];
-    updateHoursDisplay();
+    settleHours();
     showWorklogLoadStatus(`Error: ${err.message}`, "error");
   }
 }

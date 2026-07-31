@@ -6,6 +6,7 @@
 // surrounding UI can be reworked without touching this file.
 
 import * as calendar from "./services/calendar.js";
+import { createDamped } from "./services/damp.js";
 import * as jira from "./services/jira.js";
 import {
   toCards, toWorklogDraft, selectedMinutes, filterWorklogs,
@@ -28,6 +29,15 @@ let meetingTicket = null; // { key, summary } — meetings log here regardless o
                           // whatever ticket the main picker has selected
 
 const el = {};
+
+// Declared before init so the renderer can no-op until the element exists.
+const dampedSelected = createDamped(minutes => {
+  if (!el.summary) return;
+  const rounded = Math.round(minutes);
+  el.summary.textContent = rounded
+    ? `${Math.floor(rounded / 60)}h ${rounded % 60}m selected`
+    : "";
+});
 
 export async function initCalendarUI(context) {
   ctx = context;
@@ -311,6 +321,7 @@ async function renderCalendarPicker() {
  */
 export function clearMeetings(nextDate) {
   if (nextDate && cardsDate && nextDate === cardsDate) return;
+  dampedSelected.set(0);   // a new day is a reset, not a transition
   cards = [];
   cardsDate = null;
   if (el.list) el.list.innerHTML = "";
@@ -548,10 +559,9 @@ function updateLogButton() {
   el.autoBtn.disabled = !pending.length;
   el.autoBtn.textContent = `Auto-log all ${pending.length} → ${meetingTicket ? meetingTicket.key : ""}`;
 
-  const minutes = selectedMinutes(cards);
-  el.summary.textContent = minutes
-    ? `${Math.floor(minutes / 60)}h ${minutes % 60}m selected`
-    : "";
+  // Same rule as the daily total: this changes on every checkbox toggle, so it
+  // eases rather than stepping.
+  dampedSelected.to(selectedMinutes(cards));
 }
 
 /**
