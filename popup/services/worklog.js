@@ -155,6 +155,110 @@ export function selectedMinutes(cards) {
     .reduce((sum, c) => sum + durationMinutes(c.startLocal, c.endLocal), 0);
 }
 
+// --- occupied time / gap filling --------------------------------------------
+//
+// The working pattern is: import the calendar first, then log the time meetings
+// do not cover. That needs the day modelled as intervals, not as "the latest
+// end so far" — a meeting at 15:00 has to stop a manual 13:00 session from
+// swallowing it, which a latest-end model cannot express.
+
+export function minutesFromHHMM(value) {
+  if (!isValidTime(value)) return NaN;
+  const [h, m] = value.split(":").map(Number);
+  return h * 60 + m;
+}
+
+export function hhmmFromMinutes(minutes) {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.round(minutes)));
+  return `${String(Math.floor(clamped / 60)).padStart(2, "0")}:${String(clamped % 60).padStart(2, "0")}`;
+}
+
+/** Local-time interval of a Jira worklog, in minutes since midnight. */
+export function worklogInterval(log) {
+  if (!log || typeof log.started !== "string") return null;
+  const timePart = log.started.split("T")[1];
+  if (!timePart) return null;
+  const [h, m] = timePart.split(":").map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return null;
+
+  const start = h * 60 + m;
+  const minutes = log.minutes !== undefined
+    ? Number(log.minutes)
+    : Math.round(Number(log.timeSpentSeconds || 0) / 60);
+  if (!(minutes > 0)) return null;
+  return { start, end: start + minutes };
+}
+
+/** Overlapping/touching intervals collapsed into a sorted, disjoint list. */
+export function mergeIntervals(intervals) {
+  const sorted = (intervals || [])
+    .filter(i => i && i.end > i.start)
+    .sort((a, b) => a.start - b.start);
+
+  const merged = [];
+  for (const interval of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && interval.start <= last.end) {
+      last.end = Math.max(last.end, interval.end);
+    } else {
+      merged.push({ start: interval.start, end: interval.end });
+    }
+  }
+  return merged;
+}
+
+/**
+ * Everything already accounted for on this day: worklogs already in Jira plus
+ * meetings on screen. Meetings count as occupied whether or not they have been
+ * logged yet — the time is spent either way, so a manual session must not be
+ * suggested on top of one.
+ */
+export function busyIntervals({ worklogs = [], meetings = [] } = {}) {
+  const fromLogs = worklogs.map(worklogInterval).filter(Boolean);
+  const fromMeetings = meetings
+    .map(m => ({ start: minutesFromHHMM(m.startLocal), end: minutesFromHHMM(m.endLocal) }))
+    .filter(i => !Number.isNaN(i.start) && !Number.isNaN(i.end));
+  return mergeIntervals([...fromLogs, ...fromMeetings]);
+}
+
+export const DAY_DEFAULTS = {
+  dayStart: 9 * 60,
+  lunchStart: 12 * 60,
+  lunchEnd: 13 * 60,
+  dayEnd: 18 * 60,
+  minMinutes: 15
+};
+
+/**
+ * First stretch of the working day not already covered, as {start, end}.
+ *
+ * Lunch is treated as occupied so a suggestion never straddles it, and the slot
+ * ends where the next busy block begins — that is what makes "log around the
+ * meetings" work: the suggested session stops at the meeting rather than
+ * running through it.
+ *
+ * Returns null when the day is full, which the caller should treat as "nothing
+ * left to suggest" rather than an error.
+ */
+export function nextFreeSlot(busy, options = {}) {
+  const { dayStart, lunchStart, lunchEnd, dayEnd, minMinutes } = { ...DAY_DEFAULTS, ...options };
+
+  const blocks = mergeIntervals([...(busy || []), { start: lunchStart, end: lunchEnd }]);
+  let cursor = dayStart;
+
+  for (const block of blocks) {
+    if (block.end <= cursor) continue;
+    if (block.start - cursor >= minMinutes) {
+      return { start: cursor, end: Math.min(block.start, dayEnd) };
+    }
+    cursor = Math.max(cursor, block.end);
+    if (cursor >= dayEnd) return null;
+  }
+
+  if (dayEnd - cursor >= minMinutes) return { start: cursor, end: dayEnd };
+  return null;
+}
+
 /**
  * Worklogs belonging to one person on one local date. The Jira endpoint returns
  * every author's entries for the whole issue, so both filters live here.

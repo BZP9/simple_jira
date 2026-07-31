@@ -1,7 +1,8 @@
 // Simple Jira Worklog - Popup Script
 "use strict";
 
-import { initCalendarUI, clearMeetings, onTicketChanged } from "./calendar-ui.js";
+import { initCalendarUI, clearMeetings, onTicketChanged, getMeetingIntervals } from "./calendar-ui.js";
+import { busyIntervals, nextFreeSlot, hhmmFromMinutes } from "./services/worklog.js";
 
 let selectedTicket = null;
 let loggedMinutesToday = 0;
@@ -1659,8 +1660,33 @@ async function autoSelectDefaultTicket() {
   elements.worklogDesc.focus();
 }
 
-// Calculate smart start time based on existing worklogs
+// Calculate smart start time based on existing worklogs and imported meetings.
+//
+// The working pattern is: import the calendar, then log whatever the meetings
+// do not cover. So meetings count as occupied time even before they are logged,
+// and the suggested session ends where the next one begins instead of running
+// straight through it.
 function setSmartStartTime() {
+  const meetings = getMeetingIntervals();
+  if (meetings.length > 0) {
+    const busy = busyIntervals({ worklogs: loggedWorklogs, meetings });
+    const slot = nextFreeSlot(busy, {
+      dayStart: 9 * 60,
+      lunchStart: LUNCH_START,
+      lunchEnd: LUNCH_END,
+      dayEnd: WORK_END
+    });
+
+    if (slot) {
+      elements.startTime.value = hhmmFromMinutes(slot.start);
+      elements.endTime.value = hhmmFromMinutes(slot.end);
+      syncFromSlot(slot);
+      return;
+    }
+    // Day fully covered — fall through to the legacy path so the form still
+    // gets sensible values rather than staying blank.
+  }
+
   let startMinutes = 9 * 60; // Default 9:00 AM
 
   // If there are worklogs for this date, use the end time of the last one
@@ -1710,6 +1736,18 @@ function setSmartStartTime() {
 
   // Calculate default end time
   updateDefaultEndTime(startMinutes);
+}
+
+// Keep the duration inputs and badges in step after a gap-derived slot.
+function syncFromSlot(slot) {
+  const duration = slot.end - slot.start;
+  if (duration > 0) {
+    elements.durationHours.value = Math.floor(duration / 60);
+    elements.durationMinutes.value = duration % 60;
+  }
+  updateDurationBadgeDisplay();
+  updateTimeChip();
+  updateDuration();
 }
 
 // Snap a wiggled time (minutes since midnight) to the nearest :00 or :30 mark

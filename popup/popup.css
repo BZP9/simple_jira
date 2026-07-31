@@ -2425,3 +2425,11 @@ textarea:focus-visible,
   color: var(--text-muted);
 }
 .calendar-picker-source { flex: 0 0 auto; font-size: 10px; color: var(--text-faint); }
+
+.calendar-auto-btn { flex: 0 0 auto; font-size: 11px; }
+.calendar-ticket-bind { display: flex; gap: 4px; margin-top: 6px; }
+.calendar-ticket-bind .target-input { flex: 1 1 auto; min-width: 0; }
+.calendar-ticket-bind .btn { flex: 0 0 auto; font-size: 11px; padding: 4px 8px; }
+.calendar-ticket-state { font-size: 11px; color: var(--text-faint); margin-top: 4px; line-height: 1.4; }
+.calendar-ticket-state.ok { color: var(--accent-2); }
+.calendar-ticket-state.warn { color: #ffd479; }

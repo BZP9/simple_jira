@@ -100,3 +100,76 @@ test("filterWorklogs narrows to one author and one day", () => {
   assert.equal(filterWorklogs(logs, "me", "2026-07-29").length, 1);
   assert.equal(filterWorklogs(logs, "me", null).length, 2);
 });
+
+// --- gap filling ------------------------------------------------------------
+import {
+  minutesFromHHMM, hhmmFromMinutes, worklogInterval,
+  mergeIntervals, busyIntervals, nextFreeSlot
+} from "../popup/services/worklog.js";
+
+test("time helpers round-trip", () => {
+  assert.equal(minutesFromHHMM("10:30"), 630);
+  assert.equal(hhmmFromMinutes(630), "10:30");
+  assert.equal(hhmmFromMinutes(9 * 60), "09:00");
+  assert.ok(Number.isNaN(minutesFromHHMM("nope")));
+});
+
+test("worklogInterval reads either duration field", () => {
+  assert.deepEqual(
+    worklogInterval({ started: "2026-07-29T10:30:00.000+0800", timeSpentSeconds: 3600 }),
+    { start: 630, end: 690 });
+  assert.deepEqual(
+    worklogInterval({ started: "2026-07-29T10:30:00.000+0800", minutes: 30 }),
+    { start: 630, end: 660 });
+  assert.equal(worklogInterval({ started: "bad" }), null);
+});
+
+test("mergeIntervals collapses overlap and adjacency", () => {
+  assert.deepEqual(
+    mergeIntervals([{ start: 60, end: 120 }, { start: 100, end: 150 }, { start: 150, end: 180 }]),
+    [{ start: 60, end: 180 }]);
+  assert.deepEqual(
+    mergeIntervals([{ start: 200, end: 240 }, { start: 60, end: 120 }]),
+    [{ start: 60, end: 120 }, { start: 200, end: 240 }]);
+});
+
+test("meetings count as occupied whether or not they are logged yet", () => {
+  const busy = busyIntervals({
+    worklogs: [{ started: "2026-07-29T09:00:00.000+0800", timeSpentSeconds: 3600 }],
+    meetings: [{ startLocal: "10:30", endLocal: "11:30" }]
+  });
+  assert.deepEqual(busy, [{ start: 540, end: 600 }, { start: 630, end: 690 }]);
+});
+
+test("nextFreeSlot stops at the next meeting instead of running through it", () => {
+  // 10:30-11:30 meeting, nothing logged: the suggestion must end at 10:30.
+  const slot = nextFreeSlot(busyIntervals({ meetings: [{ startLocal: "10:30", endLocal: "11:30" }] }));
+  assert.deepEqual(slot, { start: 540, end: 630 });
+});
+
+test("nextFreeSlot fills the gap after a meeting, and never straddles lunch", () => {
+  const busy = busyIntervals({
+    worklogs: [{ started: "2026-07-29T09:00:00.000+0800", timeSpentSeconds: 5400 }],
+    meetings: [{ startLocal: "10:30", endLocal: "11:30" }]
+  });
+  // 09:00-10:30 logged, 10:30-11:30 meeting -> next free is 11:30, capped at lunch.
+  assert.deepEqual(nextFreeSlot(busy), { start: 690, end: 720 });
+});
+
+test("nextFreeSlot skips gaps shorter than the minimum", () => {
+  const busy = busyIntervals({
+    meetings: [{ startLocal: "09:00", endLocal: "10:00" }, { startLocal: "10:05", endLocal: "11:00" }]
+  });
+  // The 5-minute gap at 10:00 is not worth suggesting; next real slot is 11:00.
+  assert.deepEqual(nextFreeSlot(busy), { start: 660, end: 720 });
+});
+
+test("nextFreeSlot returns null on a full day", () => {
+  const busy = busyIntervals({ meetings: [{ startLocal: "09:00", endLocal: "18:00" }] });
+  assert.equal(nextFreeSlot(busy), null);
+});
+
+test("afternoon meeting does not block a morning suggestion", () => {
+  const busy = busyIntervals({ meetings: [{ startLocal: "15:00", endLocal: "16:00" }] });
+  assert.deepEqual(nextFreeSlot(busy), { start: 540, end: 720 });
+});

@@ -7,14 +7,20 @@
 
 import * as calendar from "./services/calendar.js";
 import * as jira from "./services/jira.js";
-import { toCards, toWorklogDraft, selectedMinutes, filterWorklogs } from "./services/worklog.js";
+import {
+  toCards, toWorklogDraft, selectedMinutes, filterWorklogs,
+  minutesFromHHMM, isValidTicketKey
+} from "./services/worklog.js";
 
 const STORAGE_CALENDARS = "calendarSelection";
 const STORAGE_TENTATIVE = "calendarIncludeTentative";
+const STORAGE_MEETING_TICKET = "meetingTicket";
 
 let ctx = null;
 let cards = [];          // current day's cards, including user edits
 let available = false;   // native host reachable at all
+let meetingTicket = null; // { key, summary } — meetings log here regardless of
+                          // whatever ticket the main picker has selected
 
 const el = {};
 
@@ -33,9 +39,24 @@ export async function initCalendarUI(context) {
   el.calList = document.getElementById("calendar-picker-list");
   el.tentative = document.getElementById("calendar-tentative");
 
+  el.autoBtn = document.getElementById("calendar-auto-btn");
+  el.ticketInput = document.getElementById("calendar-ticket-input");
+  el.ticketBindBtn = document.getElementById("calendar-ticket-bind");
+  el.ticketUseCurrent = document.getElementById("calendar-ticket-current");
+  el.ticketState = document.getElementById("calendar-ticket-state");
+
   el.fetchBtn.addEventListener("click", () => loadMeetings());
   el.logBtn.addEventListener("click", () => logSelected());
+  el.autoBtn.addEventListener("click", () => autoLog());
   el.grantBtn.addEventListener("click", () => grantAccess());
+  el.ticketBindBtn.addEventListener("click", () => bindMeetingTicket(el.ticketInput.value));
+  el.ticketUseCurrent.addEventListener("click", () => {
+    const current = ctx.getTicket();
+    if (current) bindMeetingTicket(current.key, current.summary);
+  });
+  el.ticketInput.addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); bindMeetingTicket(el.ticketInput.value); }
+  });
   el.tentative.addEventListener("change", async () => {
     await browser.storage.local.set({ [STORAGE_TENTATIVE]: el.tentative.checked });
   });
@@ -50,10 +71,68 @@ export async function initCalendarUI(context) {
     return;
   }
 
-  const stored = await browser.storage.local.get([STORAGE_TENTATIVE]);
+  const stored = await browser.storage.local.get([STORAGE_TENTATIVE, STORAGE_MEETING_TICKET]);
   el.tentative.checked = stored[STORAGE_TENTATIVE] !== false;
+  meetingTicket = stored[STORAGE_MEETING_TICKET] || null;
+  renderMeetingTicket();
 
   await refreshAccess();
+}
+
+// --- meeting ticket ---------------------------------------------------------
+
+// Meetings nearly always belong to one standing ticket, and it is rarely the
+// ticket being worked on. Binding it here means importing and logging never
+// disturbs the main picker.
+async function bindMeetingTicket(key, summary) {
+  const trimmed = (key || "").trim().toUpperCase();
+  if (!trimmed) {
+    meetingTicket = null;
+    await browser.storage.local.remove(STORAGE_MEETING_TICKET);
+    renderMeetingTicket();
+    updateLogButton();
+    return;
+  }
+
+  if (!isValidTicketKey(trimmed)) {
+    el.ticketState.textContent = "Not a ticket key (e.g. ABC-123)";
+    el.ticketState.className = "calendar-ticket-state warn";
+    return;
+  }
+
+  // Resolve the summary so the binding is readable later; an unreachable Jira
+  // still binds, just without the summary.
+  let resolved = summary;
+  if (!resolved) {
+    try {
+      resolved = (await jira.getIssue(trimmed)).summary;
+    } catch {
+      resolved = "";
+    }
+  }
+
+  meetingTicket = { key: trimmed, summary: resolved || "" };
+  await browser.storage.local.set({ [STORAGE_MEETING_TICKET]: meetingTicket });
+  renderMeetingTicket();
+  updateLogButton();
+}
+
+function renderMeetingTicket() {
+  el.ticketInput.value = meetingTicket ? meetingTicket.key : "";
+  if (meetingTicket) {
+    el.ticketState.textContent = meetingTicket.summary
+      ? `Meetings log to ${meetingTicket.key} — ${meetingTicket.summary}`
+      : `Meetings log to ${meetingTicket.key}`;
+    el.ticketState.className = "calendar-ticket-state ok";
+  } else {
+    el.ticketState.textContent = "Unset — meetings use the ticket selected in the log view.";
+    el.ticketState.className = "calendar-ticket-state";
+  }
+}
+
+/** Where meetings go: the bound ticket wins, else whatever is selected. */
+function targetTicket() {
+  return meetingTicket || ctx.getTicket();
 }
 
 // --- access -----------------------------------------------------------------
@@ -63,18 +142,30 @@ export async function initCalendarUI(context) {
 async function refreshAccess() {
   const access = await calendar.getAccess();
   renderAccess(access);
-  if (access.granted) {
-    el.panel.style.display = "";
-    await renderCalendarPicker();
-  } else {
-    el.panel.style.display = "none";
-  }
+
+  // The panel stays visible even without access — hiding it left no way to
+  // trigger the permission prompt at all, since ping never raises one.
+  el.panel.style.display = "";
+  el.fetchBtn.disabled = !access.granted;
+  el.fetchBtn.textContent = access.granted
+    ? "📅 Import meetings"
+    : "📅 Enable calendar import";
+  el.fetchBtn.disabled = false; // clicking while ungranted asks for access
+
+  if (access.granted) await renderCalendarPicker();
   return access;
 }
 
 function renderAccess(access) {
   el.status.className = `calendar-access ${access.granted ? "ok" : "warn"}`;
-  el.grantBtn.style.display = access.status === "not_determined" ? "" : "none";
+
+  // Offer the grant action whenever access is missing, not only when the state
+  // is undetermined. Once denied or add-only nothing can re-prompt, so the
+  // button then explains that and surfaces the reset command instead.
+  el.grantBtn.style.display = access.granted ? "none" : "";
+  el.grantBtn.textContent = access.status === "not_determined"
+    ? "Grant calendar access"
+    : "Re-check calendar access";
 
   if (access.granted) {
     el.status.textContent = `Connected${access.app ? ` via ${access.app}` : ""}`;
@@ -100,14 +191,12 @@ function renderAccess(access) {
 async function grantAccess() {
   el.grantBtn.disabled = true;
   el.grantBtn.textContent = "Waiting for macOS…";
+  // requestAccess is the only action that raises the prompt; ping cannot.
   const access = await calendar.requestAccess();
   el.grantBtn.disabled = false;
-  el.grantBtn.textContent = "Grant calendar access";
   renderAccess(access);
-  if (access.granted) {
-    el.panel.style.display = "";
-    await renderCalendarPicker();
-  }
+  if (access.granted) await renderCalendarPicker();
+  return access;
 }
 
 // --- calendar picker --------------------------------------------------------
@@ -170,6 +259,18 @@ export function clearMeetings() {
 }
 
 async function loadMeetings() {
+  // Importing while ungranted asks for access first — otherwise the only way to
+  // reach the prompt is a button buried in settings.
+  const access = await calendar.getAccess();
+  if (!access.granted) {
+    const granted = await grantAccess();
+    if (!granted.granted) {
+      ctx.showStatus(granted.error || "Calendar access not granted", "error");
+      return;
+    }
+    await refreshAccess();
+  }
+
   const date = ctx.getDate();
   clearMeetings();
   el.fetchBtn.disabled = true;
@@ -354,7 +455,7 @@ function startEdit(index) {
 
 function updateLogButton() {
   const chosen = cards.filter(c => c.selected && !c.invalid);
-  const ticket = ctx.getTicket();
+  const ticket = targetTicket();
 
   if (!chosen.length) {
     el.logBtn.disabled = true;
@@ -362,17 +463,35 @@ function updateLogButton() {
   } else if (!ticket) {
     // Say what to do rather than letting the click through and erroring.
     el.logBtn.disabled = true;
-    el.logBtn.textContent = "Select a ticket below";
+    el.logBtn.textContent = "Bind a meeting ticket, or pick one below";
   } else {
     el.logBtn.disabled = false;
     el.logBtn.textContent =
       `Log ${chosen.length} meeting${chosen.length > 1 ? "s" : ""} to ${ticket.key}`;
   }
 
+  // One-click path: everything not already logged, straight to the bound
+  // ticket, no selecting and no touching the main picker.
+  const pending = cards.filter(c => !c.alreadyLogged && !c.invalid);
+  el.autoBtn.style.display = meetingTicket && pending.length ? "" : "none";
+  el.autoBtn.disabled = !pending.length;
+  el.autoBtn.textContent = `Auto-log all ${pending.length} → ${meetingTicket ? meetingTicket.key : ""}`;
+
   const minutes = selectedMinutes(cards);
   el.summary.textContent = minutes
     ? `${Math.floor(minutes / 60)}h ${minutes % 60}m selected`
     : "";
+}
+
+/**
+ * Every meeting on screen as an occupied interval, logged or not — the manual
+ * form uses this to suggest sessions in the gaps between them.
+ */
+export function getMeetingIntervals() {
+  return cards
+    .filter(c => !c.invalid)
+    .map(c => ({ start: minutesFromHHMM(c.startLocal), end: minutesFromHHMM(c.endLocal) }))
+    .filter(i => !Number.isNaN(i.start) && !Number.isNaN(i.end) && i.end > i.start);
 }
 
 /** The popup calls this when the ticket changes, so the button stays truthful. */
@@ -382,8 +501,18 @@ export function onTicketChanged() {
 
 // --- logging ----------------------------------------------------------------
 
+/** Select every unlogged card and log the lot to the bound meeting ticket. */
+async function autoLog() {
+  if (!meetingTicket) return;
+  cards.forEach(card => {
+    if (!card.alreadyLogged && !card.invalid) card.selected = true;
+  });
+  render();
+  await logSelected();
+}
+
 async function logSelected() {
-  const ticket = ctx.getTicket();
+  const ticket = targetTicket();
   if (!ticket) return;
 
   const date = ctx.getDate();
