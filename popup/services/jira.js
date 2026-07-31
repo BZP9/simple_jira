@@ -37,13 +37,24 @@ function extractMessage(data, status) {
 
 async function request(path, options = {}) {
   const domain = await getDomain();
-  const res = await browser.runtime.sendMessage({
-    action: "jiraFetch",
-    url: `https://${domain}${path}`,
-    options
-  });
+  let res;
+  try {
+    res = await browser.runtime.sendMessage({
+      action: "jiraFetch",
+      url: `https://${domain}${path}`,
+      options
+    });
+  } catch (err) {
+    throw new JiraError(
+      `Background script unreachable (${err.message || err}). Reload the add-on.`,
+      0, "no_background");
+  }
 
-  if (!res) throw new JiraError("No response from background", 0, "no_response");
+  if (!res) {
+    throw new JiraError(
+      "Background script did not answer. Reload the add-on in about:debugging.",
+      0, "no_background");
+  }
   if (res.error) throw new JiraError(res.error, 0, "transport");
   if (!res.ok) throw new JiraError(extractMessage(res.data, res.status), res.status, "http");
   return res.data;

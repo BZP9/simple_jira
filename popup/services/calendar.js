@@ -3,10 +3,31 @@
 
 const DEFAULT_CALENDARS = ["行事曆"];
 
+const HOST = "com.local.cal2jira";
+
+/**
+ * Talks to the native host directly from the popup.
+ *
+ * Deliberately NOT routed through the background script. jiraFetch needs that
+ * hop for CORS; native messaging does not, and the round-trip only added a way
+ * to fail — a stale or unloaded background page answers nothing, which surfaced
+ * as "No response from background". The throwaway tester worked precisely
+ * because it called the host straight from its popup.
+ */
 async function send(request) {
-  const res = await browser.runtime.sendMessage({ action: "calendar", request });
-  if (!res) return { ok: false, status: "error", error: "No response from background" };
-  return res;
+  try {
+    const res = await browser.runtime.sendNativeMessage(HOST, request);
+    if (!res) return { ok: false, status: "error", error: "Empty response from calendar helper" };
+    return res;
+  } catch (err) {
+    // A throw means the host could not be launched at all: not installed, wrong
+    // path in the host manifest, or not macOS.
+    return {
+      ok: false,
+      status: "host_unavailable",
+      error: String((err && err.message) || err)
+    };
+  }
 }
 
 /** Access state without ever raising the macOS prompt. Safe to call on open. */

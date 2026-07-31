@@ -2383,11 +2383,11 @@ textarea:focus-visible,
 .calendar-actions {
   margin-top: 8px;
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
 }
-.calendar-summary { font-size: 11px; color: var(--text-faint); flex: 0 0 auto; }
-.calendar-log-btn { flex: 1 1 auto; }
+.calendar-summary { font-size: 11px; color: var(--text-faint); }
+.calendar-log-btn { width: 100%; }
 .calendar-log-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* Settings: access state + calendar picker */
@@ -2426,10 +2426,19 @@ textarea:focus-visible,
 }
 .calendar-picker-source { flex: 0 0 auto; font-size: 10px; color: var(--text-faint); }
 
-.calendar-auto-btn { flex: 0 0 auto; font-size: 11px; }
-.calendar-ticket-bind { display: flex; gap: 4px; margin-top: 6px; }
-.calendar-ticket-bind .target-input { flex: 1 1 auto; min-width: 0; }
-.calendar-ticket-bind .btn { flex: 0 0 auto; font-size: 11px; padding: 4px 8px; }
+.calendar-auto-btn { width: 100%; }
+
+/* Stacked, not inline: at popup width an input plus two buttons on one row
+   squeezes every label past legibility. */
+.calendar-ticket-bind {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+.calendar-ticket-bind .target-input { width: 100%; }
+.calendar-ticket-bind-row { display: flex; gap: 5px; }
+.calendar-ticket-bind-row .btn { flex: 1 1 0; font-size: 11px; padding: 5px 8px; }
 .calendar-ticket-state { font-size: 11px; color: var(--text-faint); margin-top: 4px; line-height: 1.4; }
 .calendar-ticket-state.ok { color: var(--accent-2); }
 .calendar-ticket-state.warn { color: #ffd479; }

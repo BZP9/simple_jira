@@ -8,47 +8,31 @@ const API_TIMEOUT = 30000; // 30 seconds
 const MAX_URL_LENGTH = 2000;
 const ALLOWED_DOMAINS = [".atlassian.net", ".jira.com"];
 
-// Handle messages from popup
-browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
+// Handle messages from popup.
+//
+// Returns a promise rather than using sendResponse + `return true`: with the
+// callback form a listener that falls through to `undefined` can close the
+// channel before the async work finishes, and the caller then sees an
+// undefined response.
+//
+// Calendar traffic does NOT come through here. The popup calls the native host
+// directly — jiraFetch needs this hop for CORS, native messaging does not, and
+// the extra round-trip only added a way to fail.
+browser.runtime.onMessage.addListener(message => {
+  if (!message || typeof message !== "object") return;
+
   if (message.action === "jiraFetch") {
-    handleJiraFetch(message.url, message.options)
-      .then(result => sendResponse(result))
-      .catch(err => sendResponse({ error: sanitizeError(err.message) }));
-    return true; // Keep message channel open for async response
+    return handleJiraFetch(message.url, message.options)
+      .catch(err => ({ error: sanitizeError(err.message) }));
   }
 
-  if (message.action === "calendar") {
-    handleCalendar(message.request)
-      .then(result => sendResponse(result))
-      .catch(err => sendResponse({ error: sanitizeError(err.message) }));
-    return true;
-  }
+  // Answer explicitly so a caller never waits on a dropped channel.
+  return Promise.resolve({
+    ok: false,
+    status: "unknown_action",
+    error: `Unknown action: ${String(message.action).slice(0, 40)}`
+  });
 });
-
-// ---------------------------------------------------------------------------
-// macOS Calendar via the cal_host native messaging host (native/cal_host.swift)
-// ---------------------------------------------------------------------------
-
-const CAL_HOST = "com.local.cal2jira";
-
-// Pass the request through untouched and let the host answer. A throw here means
-// the host is missing (not installed, or not macOS) — reported as a status the
-// UI can branch on rather than a raw exception.
-async function handleCalendar(request) {
-  if (!request || typeof request !== "object") {
-    return { ok: false, status: "bad_request", error: "Missing request" };
-  }
-
-  try {
-    return await browser.runtime.sendNativeMessage(CAL_HOST, request);
-  } catch (err) {
-    return {
-      ok: false,
-      status: "host_unavailable",
-      error: sanitizeError(err.message || "Calendar helper not installed")
-    };
-  }
-}
 
 // Sanitize error messages to prevent information leakage
 function sanitizeError(message) {
