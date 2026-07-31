@@ -658,6 +658,7 @@ function showMainPage() {
     getDate: () => elements.workDate.value,
     getTicket: () => selectedTicket,
     showStatus,
+    showLoading,
     onLogged: async date => {
       await markJiraMutated();
       scheduleWorklogLoad(date, true);
