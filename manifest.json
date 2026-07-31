@@ -9,6 +9,7 @@
   },
   "permissions": [
     "storage",
+    "nativeMessaging",
     "*://*.atlassian.net/*",
     "*://*.jira.com/*"
   ],

@@ -16,7 +16,39 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch(err => sendResponse({ error: sanitizeError(err.message) }));
     return true; // Keep message channel open for async response
   }
+
+  if (message.action === "calendar") {
+    handleCalendar(message.request)
+      .then(result => sendResponse(result))
+      .catch(err => sendResponse({ error: sanitizeError(err.message) }));
+    return true;
+  }
 });
+
+// ---------------------------------------------------------------------------
+// macOS Calendar via the cal_host native messaging host (native/cal_host.swift)
+// ---------------------------------------------------------------------------
+
+const CAL_HOST = "com.local.cal2jira";
+
+// Pass the request through untouched and let the host answer. A throw here means
+// the host is missing (not installed, or not macOS) — reported as a status the
+// UI can branch on rather than a raw exception.
+async function handleCalendar(request) {
+  if (!request || typeof request !== "object") {
+    return { ok: false, status: "bad_request", error: "Missing request" };
+  }
+
+  try {
+    return await browser.runtime.sendNativeMessage(CAL_HOST, request);
+  } catch (err) {
+    return {
+      ok: false,
+      status: "host_unavailable",
+      error: sanitizeError(err.message || "Calendar helper not installed")
+    };
+  }
+}
 
 // Sanitize error messages to prevent information leakage
 function sanitizeError(message) {

@@ -270,10 +270,30 @@ func listCalendars() -> Response {
                     app: nil, bundleId: nil, macos: nil, reset: nil)
 }
 
+/// Pure status probe — deliberately never prompts, so a UI can render access
+/// state without throwing a system dialog at the user unasked. Use
+/// `requestAccess` for the deliberate "grant this" action.
 func ping() -> Response {
     let app = hostApp()
     return Response(ok: true, status: accessStatus(), events: nil, calendars: nil,
                     error: nil, app: app.name, bundleId: app.bundleId,
+                    macos: osVersionString(), reset: nil)
+}
+
+/// Explicitly asks for calendar access, raising the macOS prompt when the state
+/// is still undetermined. Returns the resulting state either way; an already
+/// answered state (denied / write_only) cannot re-prompt and comes back with the
+/// recovery command instead.
+func requestAccessAction() -> Response {
+    let store = EKEventStore()
+    if accessStatus() == "not_determined" {
+        _ = requestAccess(store)
+    }
+    let status = accessStatus()
+    guard status == "ok" else { return accessFailure(status) }
+    let app = hostApp()
+    return Response(ok: true, status: "ok", events: nil, calendars: nil, error: nil,
+                    app: app.name, bundleId: app.bundleId,
                     macos: osVersionString(), reset: nil)
 }
 
@@ -282,6 +302,7 @@ func handle(_ req: Request) -> Response {
     case "getEvents":     return getEvents(req)
     case "listCalendars": return listCalendars()
     case "ping":          return ping()
+    case "requestAccess": return requestAccessAction()
     default:
         return Response(ok: false, status: "bad_request", events: nil, calendars: nil,
                         error: "unknown action", app: nil, bundleId: nil,
