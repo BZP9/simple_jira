@@ -43,6 +43,7 @@
 
     runtime: {
       get lastError() { return chrome.runtime.lastError; },
+      get id() { return chrome.runtime.id; },
       getURL: (...args) => chrome.runtime.getURL(...args),
 
       sendMessage: promisify(chrome.runtime.sendMessage, chrome.runtime),

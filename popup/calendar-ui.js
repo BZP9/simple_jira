@@ -170,11 +170,11 @@ function renderAccess(access) {
   el.status.append(access.error || `Calendar access: ${access.status}`);
 
   if (access.status === "host_unavailable") {
-    // Actionable: the command to run, selectable in one click, plus a retry
-    // button above that re-probes without reopening the popup.
+    // Actionable: the exact command for THIS browser, selectable in one click,
+    // with a retry button above that re-probes without reopening the popup.
     el.status.append(buildHint(
-      "The macOS helper is not installed. Run this, then hit Retry:",
-      `${INSTALL_HINT_PATH}/install.sh`
+      "The macOS helper is not registered for this browser. Run this, then hit Retry:",
+      installCommand()
     ));
     return;
   }
@@ -188,6 +188,26 @@ function renderAccess(access) {
 }
 
 const INSTALL_HINT_PATH = "native";
+
+/**
+ * The install command for whichever browser this is.
+ *
+ * Chromium derives an unpacked extension's id from its install path, so the
+ * host manifest cannot be written ahead of time the way it can for Firefox's
+ * fixed gecko id — and a manifest carrying the placeholder id fails with
+ * "Specified native messaging host not found". The popup knows its own id, so
+ * it can hand over the complete command rather than a half-command the user
+ * has to repair.
+ */
+function installCommand() {
+  const id = (globalThis.chrome?.runtime?.id) || (globalThis.browser?.runtime?.id) || "";
+  // Firefox ids are the gecko id ("{uuid}") or an addr-style id; Chromium ids
+  // are 32 lowercase letters.
+  const isChromium = id && !id.startsWith("{") && !id.includes("@");
+  return isChromium
+    ? `${INSTALL_HINT_PATH}/install.sh --chromium-id ${id}`
+    : `${INSTALL_HINT_PATH}/install.sh`;
+}
 
 function buildHint(text, command) {
   const hint = document.createElement("div");
