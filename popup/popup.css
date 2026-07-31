@@ -1498,19 +1498,22 @@ body {
    smoothly (transition) rather than ever flashing. */
 .aurora-wrap {
   position: fixed;
-  /* Generous overscan: the stir can swing up to ~140deg around an
-     off-center pivot (see stirAurora in popup.js), so the layer needs
-     enough margin that its own edge never rotates into view. */
+  /* Generous overscan: rotation happens around an off-center pivot, so the
+     layer needs margin enough that its own edge never rotates into view. The
+     margin is set by how far the pivot sits from centre (worst case ~2x that
+     offset), not by the angle — the impulse model in popup.js has no fixed
+     sweep limit. */
   inset: -65% -65% -65% -65%;
   z-index: 0;
   pointer-events: none;
   transform-origin: var(--stir-x, 50%) var(--stir-y, 50%);
-  /* Rotation is persistent (accumulates across clicks, set by JS) and holds
-     at its new resting angle rather than springing back — a smooth ease to
-     wherever it lands, not a bounce. */
+  /* Rotation is driven frame-by-frame from JS (see the aurora impulse loop in
+     popup.js), so there is deliberately NO transition here: a transition would
+     lag and fight the loop, and retargeting one mid-flight is exactly what
+     made the old version feel snappy. transform-origin has none either — the
+     pivot only moves between gestures, while everything is at rest. */
   transform: rotate(var(--stir-angle, 0deg));
-  transition: transform 1.8s cubic-bezier(0.22, 1, 0.36, 1),
-              transform-origin 1.8s ease;
+  will-change: transform;
 }
 
 .aurora-field {

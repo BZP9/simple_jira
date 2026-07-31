@@ -480,28 +480,61 @@ const auroraPivots = Array.from({ length: AURORA_PIVOT_COUNT }, () => ({
   phase: Math.random() * 360        // each pivot remembers its own progress independently
 }));
 
-// Stir the aurora like touching water: every click anywhere in the popup
-// (attached once, capture phase, in setupEventListeners) advances its
-// rotation by a big, fully randomized amount — magnitude and direction both
-// random each time — and HOLDS there (a smooth CSS transition on the
-// rotation, not a spring back to 0), so each click leaves the aurora at a
-// new resting orientation instead of visibly snapping back afterward. Only
-// the brief "catching the light" filter flash is a one-shot animation; the
-// rotation itself is persistent, accumulating across clicks. The pivot point
-// travels along one of the fixed oval paths above (a different one picked
-// at random each time) rather than the click position, so it's always
-// within the safe band regardless of where in the popup you clicked.
-// Capture phase so it still fires even through handlers elsewhere that call
-// stopPropagation (e.g. the unpin button, worklog action buttons).
-let auroraRotation = 0;
-function stirAurora() {
-  const wrap = document.getElementById("aurora-wrap");
-  if (!wrap) return;
+// Aurora motion — impulse + decay, not target-chasing.
+//
+// Each input adds ANGULAR VELOCITY rather than retargeting a CSS transition.
+// Retargeting was the source of the snappy feel: a transition restarted
+// mid-flight begins a fresh ease-out from wherever it is, so every click
+// injected a discontinuity in velocity. Adding an impulse keeps velocity
+// continuous, so rapid clicks read as one accelerating sweep instead of
+// several fights over a target — and nothing is ever swallowed the way a
+// debounce window would swallow it.
+//
+// A rAF loop owns --stir-angle while there is energy, then stops entirely
+// (no idle loop). Once things go quiet, a spring carries the aurora to a new
+// resting orientation; any input cancels that and takes over, because both
+// live in the same loop and the same state.
+const AURORA = {
+  // Input adds THRUST, not velocity. Thrust decays fast, so velocity ramps up
+  // over ~0.17s instead of jumping in one frame — that jump was the sudden,
+  // too-hard first impact. Velocity damping then eases it back out. Ease in
+  // and ease out both fall out of the physics; no curve to author.
+  kickMin: 900,            // deg/s^2
+  kickMax: 1400,
+  thrustDamping: 0.01,     // share of thrust surviving one second (short push)
+  velocityDamping: 0.10,   // share of angular velocity surviving one second
+  maxVelocity: 400,        // deg/s ceiling so spamming spins, never blurs
+  energyTau: 0.9,          // seconds for input energy to fall to 1/e
+  energyPerInput: 0.45,
+  kickScaleBase: 0.6,      // first click still lands at 60% — not a weak tap
+  sameDirectionBias: 0.78, // keep flowing rather than fighting on fast input
+  idleEnergy: 0.02,
+  idleVelocity: 4,         // deg/s below which motion is imperceptible
+  idleThrust: 8,           // deg/s^2 below which the push is spent
+  quietMs: 700,            // stillness before the settle drift begins
+  settleStiffness: 5.5,
+  settleDamping: 0.02,
+  settleMin: 25,
+  settleMax: 50,
+  maxFrame: 0.05           // clamp dt so a throttled tab cannot lurch
+};
 
-  // Respect reduced motion by skipping the effect entirely, rather than
-  // instantly snapping a big rotation into place with no transition.
-  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+let auroraAngle = 0;
+let auroraAngVel = 0;
+let auroraThrust = 0;
+let auroraEnergy = 0;
+let auroraSettleTarget = null;
+let auroraRaf = null;
+let auroraLastFrame = 0;
+let auroraQuietTimer = null;
 
+function auroraReducedMotion() {
+  return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+// Pivot moves only between gestures, never mid-flight. Sliding the pivot while
+// rotating was what made the old version twist unpredictably.
+function placeAuroraPivot(wrap) {
   const pivot = auroraPivots[Math.floor(Math.random() * auroraPivots.length)];
   pivot.phase = (pivot.phase + 40 + Math.random() * 70) % 360;
   const rad = (pivot.phase * Math.PI) / 180;
@@ -510,20 +543,122 @@ function stirAurora() {
   const uy = pivot.radiusY * Math.sin(rad);
   const xPct = pivot.centerX + (ux * Math.cos(tiltRad) - uy * Math.sin(tiltRad));
   const yPct = pivot.centerY + (ux * Math.sin(tiltRad) + uy * Math.cos(tiltRad));
-
-  const sign = Math.random() < 0.5 ? 1 : -1;
-  const magnitude = 60 + Math.random() * 80; // 60..140 degrees — a real sweep, not a wiggle
-
-  auroraRotation = (auroraRotation + sign * magnitude) % 360;
-
   wrap.style.setProperty("--stir-x", `${xPct.toFixed(1)}%`);
   wrap.style.setProperty("--stir-y", `${yPct.toFixed(1)}%`);
-  wrap.style.setProperty("--stir-angle", `${auroraRotation.toFixed(2)}deg`);
+}
 
-  // Filter flash only — the rotation above holds via CSS transition, no
-  // restart needed for that part.
+function auroraFrame(now) {
+  const wrap = document.getElementById("aurora-wrap");
+  if (!wrap) { auroraRaf = null; return; }
+
+  const dt = Math.min((now - auroraLastFrame) / 1000, AURORA.maxFrame);
+  auroraLastFrame = now;
+
+  if (auroraSettleTarget !== null) {
+    // Critically-damped pull toward the new resting orientation. Same loop as
+    // the impulse path, so an input mid-settle simply adds thrust instead of
+    // needing to cancel an in-flight CSS transition. A spring starts from rest
+    // and decelerates into place, so this eases in and out too.
+    auroraAngVel += (auroraSettleTarget - auroraAngle) * AURORA.settleStiffness * dt;
+    auroraAngVel *= Math.pow(AURORA.settleDamping, dt);
+  } else {
+    // Ease in: thrust accelerates the rotation while it lasts.
+    auroraAngVel += auroraThrust * dt;
+    auroraThrust *= Math.pow(AURORA.thrustDamping, dt);
+    // Ease out: whatever speed was reached bleeds away.
+    auroraAngVel *= Math.pow(AURORA.velocityDamping, dt);
+    auroraAngVel = Math.max(-AURORA.maxVelocity, Math.min(AURORA.maxVelocity, auroraAngVel));
+  }
+
+  auroraAngle += auroraAngVel * dt;
+  auroraEnergy *= Math.exp(-dt / AURORA.energyTau);
+  wrap.style.setProperty("--stir-angle", `${auroraAngle.toFixed(2)}deg`);
+
+  const settling = auroraSettleTarget !== null;
+  const arrived = settling && Math.abs(auroraSettleTarget - auroraAngle) < 0.3
+                           && Math.abs(auroraAngVel) < AURORA.idleVelocity;
+  const spent = !settling && auroraEnergy < AURORA.idleEnergy
+                          && Math.abs(auroraAngVel) < AURORA.idleVelocity
+                          && Math.abs(auroraThrust) < AURORA.idleThrust;
+
+  if (arrived) {
+    auroraSettleTarget = null;
+    auroraAngVel = 0;
+    auroraThrust = 0;
+    auroraRaf = null;
+    return;
+  }
+
+  if (spent) {
+    auroraAngVel = 0;
+    auroraThrust = 0;
+    auroraRaf = null;
+    scheduleAuroraSettle();   // quiet window starts once motion has stopped
+    return;
+  }
+
+  auroraRaf = requestAnimationFrame(auroraFrame);
+}
+
+function startAuroraLoop() {
+  if (auroraRaf !== null) return;
+  auroraLastFrame = performance.now();
+  auroraRaf = requestAnimationFrame(auroraFrame);
+}
+
+// After everything has been still for quietMs, drift to a new resting
+// orientation. This is the "random rotate once input stops" — deliberately
+// separate from the input response so it can never fight one.
+function scheduleAuroraSettle() {
+  clearTimeout(auroraQuietTimer);
+  auroraQuietTimer = setTimeout(() => {
+    if (auroraEnergy >= AURORA.idleEnergy || auroraReducedMotion()) return;
+    const sign = Math.random() < 0.5 ? 1 : -1;
+    const sweep = AURORA.settleMin + Math.random() * (AURORA.settleMax - AURORA.settleMin);
+    auroraSettleTarget = auroraAngle + sign * sweep;
+    startAuroraLoop();
+  }, AURORA.quietMs);
+}
+
+// Stir the aurora like touching water: every click anywhere in the popup
+// (attached once, capture phase in setupEventListeners, so it still fires
+// through handlers that call stopPropagation) adds an impulse.
+function stirAurora() {
+  const wrap = document.getElementById("aurora-wrap");
+  if (!wrap) return;
+
+  // Reduced motion: no stir at all, rather than snapping a big rotation into
+  // place with nothing to smooth it.
+  if (auroraReducedMotion()) return;
+
+  clearTimeout(auroraQuietTimer);
+
+  // A fresh gesture — everything has come to rest — is the only moment the
+  // pivot may move, and it takes over from any settle in progress.
+  const freshGesture = auroraEnergy < AURORA.idleEnergy && auroraSettleTarget === null;
+  if (freshGesture) placeAuroraPivot(wrap);
+  auroraSettleTarget = null;
+
+  auroraEnergy = Math.min(1, auroraEnergy + AURORA.energyPerInput);
+
+  // Follow the current direction while genuinely moving, so fast repeat input
+  // builds a flowing sweep instead of cancelling itself out.
+  const moving = Math.abs(auroraAngVel) > AURORA.idleVelocity;
+  const sign = moving
+    ? (Math.random() < AURORA.sameDirectionBias ? Math.sign(auroraAngVel) : -Math.sign(auroraAngVel))
+    : (Math.random() < 0.5 ? 1 : -1);
+
+  // Thrust, not velocity: the rotation accelerates into the move rather than
+  // starting at full speed. Scaled by accumulated energy, so a slow click gets
+  // a full distinct swing and fast clicks build on each other.
+  const kick = AURORA.kickMin + Math.random() * (AURORA.kickMax - AURORA.kickMin);
+  auroraThrust += sign * kick * (AURORA.kickScaleBase + (1 - AURORA.kickScaleBase) * auroraEnergy);
+
+  startAuroraLoop();
+
+  // Brief "catching the light" flash — the only part still driven by CSS.
   wrap.classList.remove("aurora-stir");
-  void wrap.offsetWidth; // force reflow so re-adding the class restarts the CSS animation
+  void wrap.offsetWidth; // force reflow so re-adding the class restarts it
   wrap.classList.add("aurora-stir");
   wrap.addEventListener("animationend", () => wrap.classList.remove("aurora-stir"), { once: true });
 }
