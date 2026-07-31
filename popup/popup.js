@@ -47,9 +47,39 @@ const MAX_WIGGLE_TIME = 10; // start and end time have some wiggle time to rando
 // DOM Elements
 const elements = {};
 
+// Nothing in this popup may fail silently. A crash with no visible trace is
+// unfixable in the field — the user reports "nothing happened" and there is
+// nothing to go on. Every uncaught error and rejected promise surfaces both in
+// the console and on screen.
+function reportFatal(source, error) {
+  const detail = (error && (error.stack || error.message)) || String(error);
+  console.error(`[${source}]`, error);
+
+  const text = `Something broke (${source}): ${String((error && error.message) || error).slice(0, 140)}`;
+  const banner = document.getElementById("fatal-error");
+  if (banner) {
+    banner.textContent = text;
+    banner.title = detail;
+    banner.style.display = "block";
+    return;
+  }
+  // Pre-init fallback: the banner is not in the DOM yet.
+  const login = document.getElementById("login-error");
+  if (login) login.textContent = text;
+}
+
+window.addEventListener("error", e => reportFatal("uncaught", e.error || e.message));
+window.addEventListener("unhandledrejection", e => reportFatal("promise", e.reason));
+
 document.addEventListener("DOMContentLoaded", async () => {
-  initElements();
-  await checkLoginStatus();
+  // Startup itself is a place this used to die quietly: any throw in
+  // initElements or checkLoginStatus left a blank popup with no explanation.
+  try {
+    initElements();
+    await checkLoginStatus();
+  } catch (err) {
+    reportFatal("startup", err);
+  }
 });
 
 function initElements() {
@@ -634,6 +664,30 @@ function showMainPage() {
   });
 }
 
+// Hard ceiling on the login round-trip. The background fetch has its own 30s
+// abort, but nothing bounded the message round-trip itself: if the background
+// page is dead or never loaded, sendMessage can hang forever and the button
+// sits on "Connecting..." with nothing reported. Comfortably longer than the
+// fetch timeout so a real HTTP failure still produces the specific message.
+const LOGIN_TIMEOUT_MS = 35000;
+
+function withTimeout(promise, ms, message) {
+  let timer;
+  return Promise.race([
+    promise.finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms);
+    })
+  ]);
+}
+
+function showLoginError(message) {
+  // Always mirror to the console: the visible string is truncated for the UI,
+  // and whoever has to debug this needs the untruncated version.
+  console.error("[login]", message);
+  elements.loginError.textContent = message;
+}
+
 async function handleLogin() {
   const domain = normalizeDomain(elements.jiraDomain.value.trim());
   const email = sanitizeString(elements.jiraEmail.value.trim(), MAX_EMAIL_LENGTH);
@@ -664,6 +718,7 @@ async function handleLogin() {
   elements.loginBtn.textContent = "Connecting...";
   elements.loginError.textContent = "";
 
+  let response;
   try {
     // Save credentials first so background script can use them
     await browser.storage.local.set({
@@ -673,33 +728,50 @@ async function handleLogin() {
     });
 
     // Test connection using background script
-    const response = await jiraFetch(`https://${domain}/rest/api/3/myself`);
-
-    if (response.ok) {
-      showMainPage();
-      loadTodayWorklogs();
-    } else {
-      // Clear credentials on failure
-      await browser.storage.local.remove(["jiraDomain", "jiraEmail", "jiraToken"]);
-
-      if (response.status === 401) {
-        elements.loginError.textContent = "Invalid email or API token";
-      } else if (response.status === 403) {
-        elements.loginError.textContent = "Access denied. Check permissions.";
-      } else if (response.status === 404) {
-        elements.loginError.textContent = "Domain not found. Check your Jira URL.";
-      } else {
-        elements.loginError.textContent = `Connection failed (${response.status})`;
-      }
-    }
+    response = await withTimeout(
+      jiraFetch(`https://${domain}/rest/api/3/myself`),
+      LOGIN_TIMEOUT_MS,
+      "Jira did not respond in time. Check the domain and your network, then try again."
+    );
   } catch (err) {
-    // Clear credentials on error
     await browser.storage.local.remove(["jiraDomain", "jiraEmail", "jiraToken"]);
-    elements.loginError.textContent = `Error: ${sanitizeString(err.message, 100)}`;
+    const detail = sanitizeString((err && err.message) || String(err), 160);
+    // "Could not establish connection" means the background script is not
+    // running — a reload fixes it, and saying so beats a bare error string.
+    showLoginError(/establish connection|receiving end/i.test(detail)
+      ? `${detail} — reload the extension and try again.`
+      : detail);
+    return;
+  } finally {
+    // In a finally so no later throw can strand the button on "Connecting...".
+    elements.loginBtn.disabled = false;
+    elements.loginBtn.textContent = "Connect";
   }
 
-  elements.loginBtn.disabled = false;
-  elements.loginBtn.textContent = "Connect";
+  if (!response.ok) {
+    await browser.storage.local.remove(["jiraDomain", "jiraEmail", "jiraToken"]);
+    const byStatus = {
+      401: "Invalid email or API token",
+      403: "Access denied. Check permissions.",
+      404: "Domain not found. Check your Jira URL.",
+      429: "Rate limited by Jira. Wait a moment and try again."
+    };
+    showLoginError(byStatus[response.status] || `Connection failed (${response.status})`);
+    return;
+  }
+
+  // Rendering runs outside the credential-clearing paths above: the login
+  // itself succeeded, so a UI failure here must not discard working
+  // credentials or masquerade as an auth error.
+  try {
+    showMainPage();
+    loadTodayWorklogs();
+  } catch (err) {
+    console.error("[login] signed in but the main view failed to start", err);
+    showLoginError(
+      `Signed in, but the app failed to start: ${sanitizeString((err && err.message) || String(err), 120)}`
+    );
+  }
 }
 
 async function handleLogout() {

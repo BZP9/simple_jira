@@ -2509,3 +2509,19 @@ textarea:focus-visible,
 .calendar-ticket-state { font-size: 11px; color: var(--text-faint); margin-top: 5px; line-height: 1.45; }
 .calendar-ticket-state.ok { color: var(--accent-2); }
 .calendar-ticket-state.warn { color: #ffd479; }
+
+/* Fatal error banner — visible proof that something broke, rather than a
+   popup that simply stops responding. */
+.fatal-error {
+  margin: 8px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 138, 143, 0.1);
+  border: 1px solid rgba(255, 138, 143, 0.4);
+  color: #ff8a8f;
+  font-size: 11px;
+  line-height: 1.5;
+  word-break: break-word;
+  position: relative;
+  z-index: 20;
+}
