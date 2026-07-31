@@ -248,8 +248,6 @@
         </div>
       </section>
 
-      <!-- Status Messages -->
-      <div id="status-message" class="status-message"></div>
     </div>
 
     <!-- Overview Page -->
@@ -271,6 +269,14 @@
       <div id="overview-status" class="worklog-load-status"></div>
     </div>
   </div>
+
+  <!-- Status / submit overlay. Deliberately OUTSIDE .container: that element
+       gets filter: blur() during submit, and a filtered ancestor both blurs
+       its descendants and becomes the containing block for position: fixed —
+       so in there this overlay was blurred and mis-anchored. Same reason
+       #aurora-wrap sits outside. -->
+  <div id="status-message" class="status-message"></div>
+
   <script src="../compat.js"></script>
   <script type="module" src="popup.js"></script>
 </body>
