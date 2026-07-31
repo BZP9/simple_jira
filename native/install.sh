@@ -16,13 +16,16 @@ DIR=$(cd "$(dirname "$0")" && pwd)
 BIN="$DIR/cal_host"
 SUPPORT="$HOME/Library/Application Support"
 
-# dir:kind — kind picks allowed_extensions (gecko) vs allowed_origins (chromium)
+# dir|kind|app — kind picks allowed_extensions (gecko) vs allowed_origins
+# (chromium). A browser counts as installed if its support dir exists OR its
+# app is present: a freshly installed browser may not have created the support
+# dir yet, and skipping it there was silently leaving Edge unregistered.
 TARGETS="
-$SUPPORT/Mozilla/NativeMessagingHosts:gecko
-$SUPPORT/Google/Chrome/NativeMessagingHosts:chromium
-$SUPPORT/Microsoft Edge/NativeMessagingHosts:chromium
-$SUPPORT/BraveSoftware/Brave-Browser/NativeMessagingHosts:chromium
-$SUPPORT/Chromium/NativeMessagingHosts:chromium
+$SUPPORT/Mozilla/NativeMessagingHosts|gecko|/Applications/Firefox.app
+$SUPPORT/Google/Chrome/NativeMessagingHosts|chromium|/Applications/Google Chrome.app
+$SUPPORT/Microsoft Edge/NativeMessagingHosts|chromium|/Applications/Microsoft Edge.app
+$SUPPORT/BraveSoftware/Brave-Browser/NativeMessagingHosts|chromium|/Applications/Brave Browser.app
+$SUPPORT/Chromium/NativeMessagingHosts|chromium|/Applications/Chromium.app
 "
 
 # Chromium identifies extensions by id, and an unpacked extension's id depends
@@ -35,7 +38,7 @@ if [ "${1:-}" = "--chromium-id" ]; then
 fi
 
 if [ "${1:-}" = "--uninstall" ]; then
-  echo "$TARGETS" | while IFS=: read -r dir kind; do
+  echo "$TARGETS" | while IFS='|' read -r dir kind app; do
     [ -n "$dir" ] || continue
     if [ -f "$dir/$HOST_NAME.json" ]; then
       rm -f "$dir/$HOST_NAME.json"
@@ -72,10 +75,12 @@ esac
 
 # --- register ---------------------------------------------------------------
 INSTALLED=0
-echo "$TARGETS" | while IFS=: read -r dir kind; do
+echo "$TARGETS" | while IFS='|' read -r dir kind app; do
   [ -n "$dir" ] || continue
   parent=$(dirname "$dir")
-  [ -d "$parent" ] || continue        # browser not installed; skip silently
+  if [ ! -d "$parent" ] && [ ! -d "$app" ]; then
+    continue                          # browser genuinely absent
+  fi
   mkdir -p "$dir"
   if [ "$kind" = "gecko" ]; then
     ID_FIELD="\"allowed_extensions\": [\"$EXT_ID\", \"$TEST_EXT_ID\"]"
