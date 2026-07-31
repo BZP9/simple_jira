@@ -39,6 +39,22 @@ host manifest: `native/install.sh --chromium-id <id>` (read it from
 `edge://extensions`). Firefox needs nothing extra — its id is fixed in the
 manifest.
 
+## Live values are damped, never snapped
+
+Anything that updates in real time uses `popup/services/damp.js`:
+
+- **Ease, don't cut.** A number that jumps reads as a glitch.
+- **Never follow a placeholder.** While a load is in flight, `hold()` keeps the
+  last real value. Following the "loading" zero is what made browsing dates
+  bounce value -> 0 -> value on every step.
+- **`set()` for resets** (logout, day change) — those are discontinuities, and
+  animating them is a lie.
+- **One writer per element.** An eased renderer plus a direct `textContent`
+  write on the same node flickers.
+
+Motion follows the same idea: the aurora takes impulses and decays (see
+`AURORA` in popup.js), so input is never swallowed and never snaps.
+
 ## Layers (keep the seam)
 
 - `native/` — Swift EventKit host. Read-only. `native/install.sh` builds and registers it.
