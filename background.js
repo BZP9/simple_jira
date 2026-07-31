@@ -26,6 +26,14 @@ browser.runtime.onMessage.addListener(message => {
       .catch(err => ({ error: sanitizeError(err.message) }));
   }
 
+  // Fallback path for calendar traffic. The popup calls the native host
+  // directly when it can; this exists for contexts where
+  // runtime.sendNativeMessage is not exposed to the page.
+  if (message.action === "calendar") {
+    return handleCalendar(message.request)
+      .catch(err => ({ ok: false, status: "host_unavailable", error: sanitizeError(err.message) }));
+  }
+
   // Answer explicitly so a caller never waits on a dropped channel.
   return Promise.resolve({
     ok: false,
@@ -33,6 +41,28 @@ browser.runtime.onMessage.addListener(message => {
     error: `Unknown action: ${String(message.action).slice(0, 40)}`
   });
 });
+
+// ---------------------------------------------------------------------------
+// macOS Calendar host (native/cal_host.swift), used only as a fallback — see
+// the listener above.
+// ---------------------------------------------------------------------------
+
+const CAL_HOST = "com.local.cal2jira";
+
+async function handleCalendar(request) {
+  if (!request || typeof request !== "object") {
+    return { ok: false, status: "bad_request", error: "Missing request" };
+  }
+  try {
+    return await browser.runtime.sendNativeMessage(CAL_HOST, request);
+  } catch (err) {
+    return {
+      ok: false,
+      status: "host_unavailable",
+      error: sanitizeError(err.message || "Calendar helper not reachable")
+    };
+  }
+}
 
 // Sanitize error messages to prevent information leakage
 function sanitizeError(message) {

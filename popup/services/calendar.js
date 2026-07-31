@@ -14,14 +14,47 @@ const HOST = "com.local.cal2jira";
  * as "No response from background". The throwaway tester worked precisely
  * because it called the host straight from its popup.
  */
+/**
+ * Native messaging is not exposed identically everywhere: some popup contexts
+ * have `browser.runtime.sendNativeMessage`, some only the callback-style
+ * `chrome.runtime.sendNativeMessage`, and in some it is absent entirely. Try
+ * each, then fall back to asking the background script — which always has it.
+ * Direct-first because the extra hop is a failure mode of its own.
+ */
+async function callHost(request) {
+  const runtime = (typeof browser !== "undefined" && browser.runtime) || null;
+  const chromeRuntime = (typeof chrome !== "undefined" && chrome.runtime) || null;
+
+  if (runtime && typeof runtime.sendNativeMessage === "function") {
+    return runtime.sendNativeMessage(HOST, request);
+  }
+
+  if (chromeRuntime && typeof chromeRuntime.sendNativeMessage === "function") {
+    return new Promise((resolve, reject) => {
+      chromeRuntime.sendNativeMessage(HOST, request, res => {
+        const err = chromeRuntime.runtime?.lastError || chromeRuntime.lastError;
+        err ? reject(new Error(err.message)) : resolve(res);
+      });
+    });
+  }
+
+  if (runtime && typeof runtime.sendMessage === "function") {
+    const res = await runtime.sendMessage({ action: "calendar", request });
+    if (!res) throw new Error("Background script did not answer — reload the add-on");
+    return res;
+  }
+
+  throw new Error("No native messaging API available in this context");
+}
+
 async function send(request) {
   try {
-    const res = await browser.runtime.sendNativeMessage(HOST, request);
+    const res = await callHost(request);
     if (!res) return { ok: false, status: "error", error: "Empty response from calendar helper" };
     return res;
   } catch (err) {
-    // A throw means the host could not be launched at all: not installed, wrong
-    // path in the host manifest, or not macOS.
+    // A throw means the host could not be reached: not installed, wrong path in
+    // the host manifest, not macOS, or no transport at all.
     return {
       ok: false,
       status: "host_unavailable",
