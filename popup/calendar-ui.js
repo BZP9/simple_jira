@@ -604,15 +604,25 @@ async function logSelected() {
   el.autoBtn.disabled = true;   // was left live, so Auto-log stayed clickable
   el.logBtn.textContent = `Logging ${drafts.length}…`;
 
+  // Same submit treatment as a manual worklog: blur the UI and surge the
+  // aurora. Every showStatus branch calls exitAuroraOverlay, so the paths
+  // below tear it down — including the error path, which must not leave the
+  // UI blurred and unusable.
+  ctx.showLoading(`Logging ${drafts.length} meeting${drafts.length > 1 ? "s" : ""}…`);
+
   let logged = [];
   let failed = [];
   try {
     ({ logged, failed } = await jira.createWorklogs(ticket.key, drafts));
+  } catch (err) {
+    ctx.showStatus(`Logging failed: ${(err && err.message) || err}`, "error");
+    return;
   } finally {
     // In a finally: a throw here must not leave the buttons dead, nor the
     // guard stuck on, which would block every later attempt.
     isLogging = false;
     el.autoBtn.disabled = false;
+    el.logBtn.disabled = false;
   }
 
   // Mark what landed rather than clearing the list: a partial failure must stay
@@ -627,7 +637,16 @@ async function logSelected() {
   });
   render();
 
-  if (logged.length) await ctx.onLogged(date);
+  // Refreshing totals is bookkeeping, not the outcome. If it throws, the
+  // worklogs are still posted — and more importantly the aurora overlay is
+  // still up, so the status message below must be reached either way.
+  if (logged.length) {
+    try {
+      await ctx.onLogged(date);
+    } catch (err) {
+      console.error("[calendar] worklogs posted but the refresh failed", err);
+    }
+  }
 
   if (failed.length) {
     ctx.showStatus(
