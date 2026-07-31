@@ -1,2 +1,3 @@
 simple-jira-worklog-v1.0.0.zip
-.claude/
+.claude/native/cal_host
+native/*.dSYM

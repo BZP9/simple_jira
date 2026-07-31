@@ -1,6 +1,12 @@
 // Simple Jira Worklog - Popup Script
 "use strict";
 
+import { initCalendarUI, clearMeetings, onTicketChanged, getMeetingIntervals } from "./calendar-ui.js";
+import {
+  busyIntervals, nextFreeSlot, fitSessionAroundBusy,
+  hhmmFromMinutes, minutesFromHHMM
+} from "./services/worklog.js";
+
 let selectedTicket = null;
 let loggedMinutesToday = 0;
 let dailyHoursTarget = 8;
@@ -517,6 +523,10 @@ function scheduleWorklogLoad(date, forceRefresh = false) {
   updateHoursDisplay();
   hideWorklogLoadStatus();
 
+  // Meeting cards belong to the old date and carry its times — logging them
+  // after a date change would write yesterday's meetings onto today.
+  clearMeetings();
+
   // Schedule the actual load after 100ms
   dateChangeTimeout = setTimeout(() => {
     dateChangeTimeout = null;
@@ -609,6 +619,19 @@ function showMainPage() {
   elements.mainPage.style.display = "block";
   renderTicketDropdown();
   renderDescriptionPresets();
+
+  // Context seam: the calendar UI reads current state through these rather than
+  // reaching into popup globals, so either side can be reworked alone.
+  initCalendarUI({
+    getDate: () => elements.workDate.value,
+    getTicket: () => selectedTicket,
+    showStatus,
+    onLogged: async date => {
+      await markJiraMutated();
+      scheduleWorklogLoad(date, true);
+    },
+    onMeetingsLoaded: fitFormAroundMeetings
+  });
 }
 
 async function handleLogin() {
@@ -1532,6 +1555,7 @@ function escapeHtml(text) {
 
 function selectTicket(key, summary) {
   selectedTicket = { key, summary };
+  onTicketChanged(); // keep the "Log N to KEY" button truthful
   elements.selectedTicketKey.textContent = key;
   elements.selectedTicketSummary.textContent = summary;
   elements.worklogSection.style.display = "block";
@@ -1640,8 +1664,33 @@ async function autoSelectDefaultTicket() {
   elements.worklogDesc.focus();
 }
 
-// Calculate smart start time based on existing worklogs
+// Calculate smart start time based on existing worklogs and imported meetings.
+//
+// The working pattern is: import the calendar, then log whatever the meetings
+// do not cover. So meetings count as occupied time even before they are logged,
+// and the suggested session ends where the next one begins instead of running
+// straight through it.
 function setSmartStartTime() {
+  const meetings = getMeetingIntervals();
+  if (meetings.length > 0) {
+    const busy = busyIntervals({ worklogs: loggedWorklogs, meetings });
+    const slot = nextFreeSlot(busy, {
+      dayStart: 9 * 60,
+      lunchStart: LUNCH_START,
+      lunchEnd: LUNCH_END,
+      dayEnd: WORK_END
+    });
+
+    if (slot) {
+      elements.startTime.value = hhmmFromMinutes(slot.start);
+      elements.endTime.value = hhmmFromMinutes(slot.end);
+      syncFromSlot(slot);
+      return;
+    }
+    // Day fully covered — fall through to the legacy path so the form still
+    // gets sensible values rather than staying blank.
+  }
+
   let startMinutes = 9 * 60; // Default 9:00 AM
 
   // If there are worklogs for this date, use the end time of the last one
@@ -1691,6 +1740,40 @@ function setSmartStartTime() {
 
   // Calculate default end time
   updateDefaultEndTime(startMinutes);
+}
+
+// Fit the composed session around meetings that were just imported.
+//
+// Importing does NOT move a start the user picked: starting at 09:00 with a
+// 10:00 meeting still means 09:00, and the meeting only decides where that
+// session ends. The start shifts in one case only — when it sits inside a
+// meeting, where it cannot stand.
+function fitFormAroundMeetings(meetingIntervals) {
+  if (!meetingIntervals || !meetingIntervals.length) return;
+
+  const start = minutesFromHHMM(elements.startTime.value);
+  const end = minutesFromHHMM(elements.endTime.value);
+  if (Number.isNaN(start) || Number.isNaN(end)) return;
+
+  const busy = busyIntervals({ worklogs: loggedWorklogs, meetings: meetingIntervals });
+  const fit = fitSessionAroundBusy(start, end, busy, { dayEnd: WORK_END });
+  if (fit.start === start && fit.end === end) return;
+
+  elements.startTime.value = hhmmFromMinutes(fit.start);
+  elements.endTime.value = hhmmFromMinutes(fit.end);
+  syncFromSlot(fit);
+}
+
+// Keep the duration inputs and badges in step after a gap-derived slot.
+function syncFromSlot(slot) {
+  const duration = slot.end - slot.start;
+  if (duration > 0) {
+    elements.durationHours.value = Math.floor(duration / 60);
+    elements.durationMinutes.value = duration % 60;
+  }
+  updateDurationBadgeDisplay();
+  updateTimeChip();
+  updateDuration();
 }
 
 // Snap a wiggled time (minutes since midnight) to the nearest :00 or :30 mark
