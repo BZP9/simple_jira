@@ -9,7 +9,7 @@ import * as calendar from "./services/calendar.js";
 import * as jira from "./services/jira.js";
 import {
   toCards, toWorklogDraft, selectedMinutes, filterWorklogs,
-  minutesFromHHMM, isValidTicketKey
+  minutesFromHHMM, isValidTicketKey, applySessionMarks, sessionKey
 } from "./services/worklog.js";
 
 const STORAGE_CALENDARS = "calendarSelection";
@@ -18,6 +18,12 @@ const STORAGE_MEETING_TICKET = "meetingTicket";
 
 let ctx = null;
 let cards = [];          // current day's cards, including user edits
+let cardsDate = null;    // the date `cards` belong to
+let isLogging = false;   // re-entrancy guard: a second click must not re-post
+// Every meeting posted in this popup session, keyed ticket|uid. Survives a
+// re-import, so a card cannot be logged twice even if the Jira-side dedup
+// lookup fails or is skipped.
+const loggedThisSession = new Set();
 let meetingTicket = null; // { key, summary } — meetings log here regardless of
                           // whatever ticket the main picker has selected
 
@@ -297,9 +303,16 @@ async function renderCalendarPicker() {
 
 // --- loading ----------------------------------------------------------------
 
-/** Called by the popup when the date changes: stale cards must never survive. */
-export function clearMeetings() {
+/**
+ * Called by the popup whenever worklogs reload. Cards are dropped only when
+ * they belong to a different date — a forced reload after logging must NOT
+ * discard the cards just marked as logged, or the list comes back unmarked and
+ * invites a second round of duplicates.
+ */
+export function clearMeetings(nextDate) {
+  if (nextDate && cardsDate && nextDate === cardsDate) return;
   cards = [];
+  cardsDate = null;
   if (el.list) el.list.innerHTML = "";
   if (el.actions) el.actions.style.display = "none";
 }
@@ -331,7 +344,10 @@ async function loadMeetings() {
     // Dedup needs what is already on the ticket for this day. Without a ticket
     // chosen yet there is nothing to compare against — cards still render.
     let existing = [];
-    const ticket = ctx.getTicket();
+    // targetTicket(), not the picker selection: with a meeting ticket bound
+    // and nothing selected in the picker this was empty, so nothing deduped
+    // and every re-import offered the same meetings as fresh.
+    const ticket = targetTicket();
     if (ticket) {
       try {
         const [me, worklogs] = await Promise.all([
@@ -345,6 +361,11 @@ async function loadMeetings() {
     }
 
     cards = toCards(meetings, existing, date);
+    cardsDate = date;
+
+    // Anything posted earlier in this session stays marked even if the Jira
+    // lookup above returned nothing.
+    cards = applySessionMarks(cards, loggedThisSession, ticket ? ticket.key : "");
     render();
 
     // Let the form fit itself around what was just imported. This clamps the
@@ -553,7 +574,7 @@ export function onTicketChanged() {
 
 /** Select every unlogged card and log the lot to the bound meeting ticket. */
 async function autoLog() {
-  if (!meetingTicket) return;
+  if (!meetingTicket || isLogging) return;
   cards.forEach(card => {
     if (!card.alreadyLogged && !card.invalid) card.selected = true;
   });
@@ -562,6 +583,11 @@ async function autoLog() {
 }
 
 async function logSelected() {
+  // Without this, a second click while the first batch is still in flight
+  // posts the same drafts again — the cards are not marked until the batch
+  // returns, so nothing else stops it.
+  if (isLogging) return;
+
   const ticket = targetTicket();
   if (!ticket) return;
 
@@ -573,14 +599,26 @@ async function logSelected() {
   }
   if (!drafts.length) return;
 
+  isLogging = true;
   el.logBtn.disabled = true;
+  el.autoBtn.disabled = true;   // was left live, so Auto-log stayed clickable
   el.logBtn.textContent = `Logging ${drafts.length}…`;
 
-  const { logged, failed } = await jira.createWorklogs(ticket.key, drafts);
+  let logged = [];
+  let failed = [];
+  try {
+    ({ logged, failed } = await jira.createWorklogs(ticket.key, drafts));
+  } finally {
+    // In a finally: a throw here must not leave the buttons dead, nor the
+    // guard stuck on, which would block every later attempt.
+    isLogging = false;
+    el.autoBtn.disabled = false;
+  }
 
   // Mark what landed rather than clearing the list: a partial failure must stay
   // visible and retryable.
   const loggedUids = new Set(logged.map(l => l.uid));
+  logged.forEach(l => loggedThisSession.add(sessionKey(ticket.key, l.uid)));
   cards.forEach(card => {
     if (loggedUids.has(card.uid)) {
       card.alreadyLogged = true;

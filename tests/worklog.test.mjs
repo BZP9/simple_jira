@@ -205,3 +205,32 @@ test("moving the start past a stale end produces a usable session", () => {
   assert.equal(fit.start, 660);
   assert.ok(fit.end > fit.start, "end must end up after the moved start");
 });
+
+// --- duplicate protection ---------------------------------------------------
+import { applySessionMarks, sessionKey } from "../popup/services/worklog.js";
+
+test("meetings posted this session stay marked across a re-import", () => {
+  // Reproduces the report: Log all, re-import, Log all again -> duplicates.
+  const fresh = toCards(MEETINGS, [], "2026-07-29", 480);
+  assert.equal(fresh.every(c => c.selected), true, "nothing is marked before logging");
+
+  const posted = new Set([sessionKey("ABC-123", "A@1785292200")]);
+  const marked = applySessionMarks(fresh, posted, "ABC-123");
+
+  assert.equal(marked[0].alreadyLogged, true);
+  assert.equal(marked[0].selected, false, "must not be re-posted by Log all");
+  assert.equal(marked[1].selected, true, "an unposted meeting stays available");
+});
+
+test("the same meeting on a different ticket is not a duplicate", () => {
+  const fresh = toCards(MEETINGS, [], "2026-07-29", 480);
+  const posted = new Set([sessionKey("ABC-123", "A@1785292200")]);
+  const marked = applySessionMarks(fresh, posted, "XYZ-999");
+  assert.equal(marked[0].selected, true, "logging to another ticket is legitimate");
+});
+
+test("applySessionMarks tolerates an empty or missing set", () => {
+  const fresh = toCards(MEETINGS, [], "2026-07-29", 480);
+  assert.equal(applySessionMarks(fresh, new Set(), "ABC-123")[0].selected, true);
+  assert.equal(applySessionMarks(fresh, null, "ABC-123")[0].selected, true);
+});

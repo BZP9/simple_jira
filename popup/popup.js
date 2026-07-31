@@ -554,8 +554,10 @@ function scheduleWorklogLoad(date, forceRefresh = false) {
   hideWorklogLoadStatus();
 
   // Meeting cards belong to the old date and carry its times — logging them
-  // after a date change would write yesterday's meetings onto today.
-  clearMeetings();
+  // after a date change would write yesterday's meetings onto today. Passing
+  // the date lets the calendar keep cards on a same-date reload, so the
+  // just-logged marks survive the refresh that follows logging.
+  clearMeetings(date);
 
   // Schedule the actual load after 100ms
   dateChangeTimeout = setTimeout(() => {

@@ -148,6 +148,25 @@ export function toCards(meetings, existingWorklogs, date, offsetMinutes) {
   });
 }
 
+/** Identity of one posted meeting: same meeting on another ticket is not a dup. */
+export function sessionKey(ticketKey, uid) {
+  return `${ticketKey || ""}|${uid}`;
+}
+
+/**
+ * Re-apply "already posted in this session" marks after a re-import.
+ *
+ * Belt to the Jira-side dedup's braces: if that lookup returns nothing —
+ * wrong ticket, failed request, cache miss — a re-import would otherwise
+ * present posted meetings as fresh and invite a second round of duplicates.
+ */
+export function applySessionMarks(cards, loggedKeys, ticketKey) {
+  return (cards || []).map(card => {
+    if (!loggedKeys || !loggedKeys.has(sessionKey(ticketKey, card.uid))) return card;
+    return { ...card, alreadyLogged: true, selected: false };
+  });
+}
+
 /** Total minutes across the selected cards — for a "logging Xh Ym" affordance. */
 export function selectedMinutes(cards) {
   return (cards || [])
