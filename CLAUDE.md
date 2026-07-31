@@ -26,6 +26,19 @@ Every code path must end in one of: a result, or a message the user can read.
 - Uncaught errors and rejected promises are surfaced by the `#fatal-error`
   banner wired in `popup/popup.js`. Do not remove it.
 
+## Cross-browser
+
+Code targets the Firefox `browser.*` promise API. `compat.js` shims it onto
+Chromium's callback-style `chrome.*` (Chrome, Edge, Brave) and **must load
+first in every context** — first entry in `background.scripts`, and a classic
+`<script>` before the module in `popup.html`. Without it Chromium dies on
+`browser is not defined`.
+
+Calendar import on Chromium additionally needs the extension id in the native
+host manifest: `native/install.sh --chromium-id <id>` (read it from
+`edge://extensions`). Firefox needs nothing extra — its id is fixed in the
+manifest.
+
 ## Layers (keep the seam)
 
 - `native/` — Swift EventKit host. Read-only. `native/install.sh` builds and registers it.

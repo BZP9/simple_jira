@@ -21,7 +21,10 @@
     "default_popup": "popup/popup.html"
   },
   "background": {
-    "scripts": ["background.js"]
+    "scripts": [
+      "compat.js",
+      "background.js"
+    ]
   },
   "browser_specific_settings": {
     "gecko": {

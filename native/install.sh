@@ -25,6 +25,15 @@ $SUPPORT/BraveSoftware/Brave-Browser/NativeMessagingHosts:chromium
 $SUPPORT/Chromium/NativeMessagingHosts:chromium
 "
 
+# Chromium identifies extensions by id, and an unpacked extension's id depends
+# on where it lives — so it cannot be known ahead of time like the gecko id.
+# Read it from edge://extensions (or chrome://extensions) and pass it here.
+CHROMIUM_ID="${CHROMIUM_EXT_ID:-}"
+if [ "${1:-}" = "--chromium-id" ]; then
+  CHROMIUM_ID="${2:-}"
+  shift 2
+fi
+
 if [ "${1:-}" = "--uninstall" ]; then
   echo "$TARGETS" | while IFS=: read -r dir kind; do
     [ -n "$dir" ] || continue
@@ -71,9 +80,13 @@ echo "$TARGETS" | while IFS=: read -r dir kind; do
   if [ "$kind" = "gecko" ]; then
     ID_FIELD="\"allowed_extensions\": [\"$EXT_ID\", \"$TEST_EXT_ID\"]"
   else
-    # Chromium wants chrome-extension://<id>/ — placeholder until the extension
-    # is packed and has a stable id.
-    ID_FIELD="\"allowed_origins\": [\"chrome-extension://REPLACE_WITH_EXTENSION_ID/\"]"
+    # Chromium (Chrome, Edge, Brave) wants chrome-extension://<id>/.
+    if [ -n "$CHROMIUM_ID" ]; then
+      ID_FIELD="\"allowed_origins\": [\"chrome-extension://$CHROMIUM_ID/\"]"
+    else
+      ID_FIELD="\"allowed_origins\": [\"chrome-extension://REPLACE_WITH_EXTENSION_ID/\"]"
+      echo "  note: no --chromium-id given; calendar import will not work in this browser yet"
+    fi
   fi
   cat > "$dir/$HOST_NAME.json" <<EOF
 {
@@ -93,6 +106,11 @@ cat <<'NOTE'
 Next: load the extension, then in its background console run
 
   browser.runtime.sendNativeMessage("com.local.cal2jira", {action: "requestAccess"})
+
+On Chrome / Edge / Brave the host manifest needs the extension's id. Copy it
+from edge://extensions (or chrome://extensions) with Developer mode on, then:
+
+  ./install.sh --chromium-id <that-id>
 
 Use requestAccess, not ping: ping only reads the current state and never
 prompts. That call triggers the macOS calendar prompt, attributed to the browser.
