@@ -18,7 +18,6 @@ const STORAGE_MEETING_TICKET = "meetingTicket";
 
 let ctx = null;
 let cards = [];          // current day's cards, including user edits
-let available = false;   // native host reachable at all
 let meetingTicket = null; // { key, summary } — meetings log here regardless of
                           // whatever ticket the main picker has selected
 
@@ -60,16 +59,6 @@ export async function initCalendarUI(context) {
   el.tentative.addEventListener("change", async () => {
     await browser.storage.local.set({ [STORAGE_TENTATIVE]: el.tentative.checked });
   });
-
-  // A non-macOS machine or a missing host is not an error: hide the feature.
-  available = await calendar.isAvailable();
-  if (!available) {
-    el.panel.style.display = "none";
-    el.settingsBody.innerHTML =
-      '<div class="calendar-hint">Calendar import needs the macOS helper. ' +
-      "Run <code>native/install.sh</code>, then reopen.</div>";
-    return;
-  }
 
   const stored = await browser.storage.local.get([STORAGE_TENTATIVE, STORAGE_MEETING_TICKET]);
   el.tentative.checked = stored[STORAGE_TENTATIVE] !== false;
@@ -156,46 +145,83 @@ async function refreshAccess() {
   return access;
 }
 
+// Every failure state keeps a working control. Nothing here replaces the
+// settings body with dead text: an instruction the user cannot act on is worse
+// than no message at all.
 function renderAccess(access) {
   el.status.className = `calendar-access ${access.granted ? "ok" : "warn"}`;
-
-  // Offer the grant action whenever access is missing, not only when the state
-  // is undetermined. Once denied or add-only nothing can re-prompt, so the
-  // button then explains that and surfaces the reset command instead.
+  el.status.textContent = "";
   el.grantBtn.style.display = access.granted ? "none" : "";
-  el.grantBtn.textContent = access.status === "not_determined"
-    ? "Grant calendar access"
-    : "Re-check calendar access";
 
   if (access.granted) {
     el.status.textContent = `Connected${access.app ? ` via ${access.app}` : ""}`;
     return;
   }
 
-  el.status.textContent = access.error || `Calendar access: ${access.status}`;
+  // Button label states what the click will do, since the three failure modes
+  // need different actions: prompt, re-check after a terminal fix, or retry
+  // after installing the helper.
+  el.grantBtn.textContent = {
+    not_determined: "Grant calendar access",
+    host_unavailable: "Retry — helper not found",
+    background_unavailable: "Retry"
+  }[access.status] || "Re-check calendar access";
+
+  el.status.append(access.error || `Calendar access: ${access.status}`);
+
+  if (access.status === "host_unavailable") {
+    // Actionable: the command to run, selectable in one click, plus a retry
+    // button above that re-probes without reopening the popup.
+    el.status.append(buildHint(
+      "The macOS helper is not installed. Run this, then hit Retry:",
+      `${INSTALL_HINT_PATH}/install.sh`
+    ));
+    return;
+  }
 
   // The host computes this from the process that actually spawned it, so it
   // names the right browser on any machine. Never hardcode a Settings path —
   // the wording moves between macOS versions.
   if (access.reset) {
-    const hint = document.createElement("div");
-    hint.className = "calendar-hint";
-    hint.append("Run this in a terminal, then reopen:");
-    const code = document.createElement("code");
-    code.textContent = access.reset;
-    hint.append(code);
-    el.status.append(hint);
+    el.status.append(buildHint("Run this in a terminal, then hit Re-check:", access.reset));
   }
 }
 
+const INSTALL_HINT_PATH = "native";
+
+function buildHint(text, command) {
+  const hint = document.createElement("div");
+  hint.className = "calendar-hint";
+  hint.append(text);
+  const code = document.createElement("code");
+  code.textContent = command;
+  code.title = "Click to select";
+  code.addEventListener("click", () => {
+    const range = document.createRange();
+    range.selectNodeContents(code);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  });
+  hint.append(code);
+  return hint;
+}
+
+// Serves all three failure modes: prompts when undetermined, and otherwise
+// re-probes so a fix made in a terminal takes effect without reopening.
 async function grantAccess() {
   el.grantBtn.disabled = true;
-  el.grantBtn.textContent = "Waiting for macOS…";
+  el.grantBtn.textContent = "Checking…";
+
   // requestAccess is the only action that raises the prompt; ping cannot.
   const access = await calendar.requestAccess();
+
   el.grantBtn.disabled = false;
   renderAccess(access);
-  if (access.granted) await renderCalendarPicker();
+  if (access.granted) {
+    await renderCalendarPicker();
+    el.fetchBtn.textContent = "📅 Import meetings";
+  }
   return access;
 }
 
