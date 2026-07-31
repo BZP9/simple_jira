@@ -86,6 +86,18 @@
           </div>
         </div>
         <div class="settings-group">
+          <label>Calendar import (macOS)</label>
+          <div id="calendar-settings-body">
+            <div id="calendar-access-status" class="calendar-access">Checking…</div>
+            <button id="calendar-grant-btn" class="btn btn-secondary" style="display: none;">Grant calendar access</button>
+            <div id="calendar-picker-list" class="calendar-picker-list"></div>
+            <label class="settings-toggle-label">
+              <input type="checkbox" id="calendar-tentative" checked>
+              <span>Include tentative meetings</span>
+            </label>
+          </div>
+        </div>
+        <div class="settings-group">
           <button id="logout-btn" class="btn btn-secondary">Logout</button>
         </div>
       </div>
@@ -113,6 +125,16 @@
             <span id="remaining-hours" class="summary-value remaining-value">8h 0m</span>
           </div>
           <div class="target-bar"><div id="target-bar-fill" class="target-bar-fill"></div></div>
+        </div>
+
+        <!-- Calendar meetings -->
+        <div id="calendar-panel" class="calendar-panel" style="display: none;">
+          <button type="button" id="calendar-fetch-btn" class="btn btn-secondary calendar-fetch-btn">📅 Import meetings</button>
+          <div id="calendar-cards" class="calendar-cards"></div>
+          <div id="calendar-actions" class="calendar-actions" style="display: none;">
+            <span id="calendar-summary" class="calendar-summary"></span>
+            <button type="button" id="calendar-log-btn" class="btn btn-primary calendar-log-btn" disabled>Nothing selected</button>
+          </div>
         </div>
 
         <!-- Ticket picker (dropdown-first) -->
@@ -237,6 +259,6 @@
       <div id="overview-status" class="worklog-load-status"></div>
     </div>
   </div>
-  <script src="popup.js"></script>
+  <script type="module" src="popup.js"></script>
 </body>
 </html>

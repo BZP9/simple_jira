@@ -1,6 +1,8 @@
 // Simple Jira Worklog - Popup Script
 "use strict";
 
+import { initCalendarUI, clearMeetings, onTicketChanged } from "./calendar-ui.js";
+
 let selectedTicket = null;
 let loggedMinutesToday = 0;
 let dailyHoursTarget = 8;
@@ -517,6 +519,10 @@ function scheduleWorklogLoad(date, forceRefresh = false) {
   updateHoursDisplay();
   hideWorklogLoadStatus();
 
+  // Meeting cards belong to the old date and carry its times — logging them
+  // after a date change would write yesterday's meetings onto today.
+  clearMeetings();
+
   // Schedule the actual load after 100ms
   dateChangeTimeout = setTimeout(() => {
     dateChangeTimeout = null;
@@ -609,6 +615,18 @@ function showMainPage() {
   elements.mainPage.style.display = "block";
   renderTicketDropdown();
   renderDescriptionPresets();
+
+  // Context seam: the calendar UI reads current state through these rather than
+  // reaching into popup globals, so either side can be reworked alone.
+  initCalendarUI({
+    getDate: () => elements.workDate.value,
+    getTicket: () => selectedTicket,
+    showStatus,
+    onLogged: async date => {
+      await markJiraMutated();
+      scheduleWorklogLoad(date, true);
+    }
+  });
 }
 
 async function handleLogin() {
@@ -1532,6 +1550,7 @@ function escapeHtml(text) {
 
 function selectTicket(key, summary) {
   selectedTicket = { key, summary };
+  onTicketChanged(); // keep the "Log N to KEY" button truthful
   elements.selectedTicketKey.textContent = key;
   elements.selectedTicketSummary.textContent = summary;
   elements.worklogSection.style.display = "block";
