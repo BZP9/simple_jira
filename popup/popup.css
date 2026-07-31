@@ -2270,6 +2270,8 @@ textarea:focus-visible,
 
 /* ---------------------------------------------------------------------------
    Calendar meeting cards
+   Follows the existing glass idiom: --glass surfaces, --glass-border hairlines,
+   var(--radius-sm) corners, inset highlight, 0.15s transitions.
    --------------------------------------------------------------------------- */
 
 .calendar-panel { margin: 8px 0 4px; }
@@ -2281,25 +2283,35 @@ textarea:focus-visible,
   font-size: 12px;
   color: var(--text-faint);
   text-align: center;
-  padding: 8px 0;
+  padding: 10px 0;
 }
 
 .calendar-card {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 8px;
-  border: 1px solid var(--glass-border);
+  padding: 8px 10px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.025));
+  border: 1px solid var(--glass-border-soft);
   border-radius: var(--radius-sm);
-  background: var(--glass);
-  transition: border-color 0.15s ease, opacity 0.15s ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s, opacity 0.15s;
 }
-.calendar-card:hover { border-color: var(--accent); }
-.calendar-card.is-selected { border-color: var(--accent); }
+.calendar-card:hover {
+  border-color: var(--glass-border);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.035));
+}
+.calendar-card.is-selected {
+  border-color: rgba(139, 147, 255, 0.5);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 0 0 1px rgba(139, 147, 255, 0.14);
+}
 
 /* Already logged: still listed and still selectable, just clearly spent. */
-.calendar-card.is-logged { opacity: 0.55; }
-.calendar-card.is-invalid { border-color: #ff8a8f; }
+.calendar-card.is-logged { opacity: 0.45; }
+.calendar-card.is-logged:hover { opacity: 0.7; }
+.calendar-card.is-invalid { border-color: rgba(255, 138, 143, 0.45); }
 
 .calendar-card-check { flex: 0 0 auto; cursor: pointer; }
 
@@ -2321,6 +2333,7 @@ textarea:focus-visible,
   flex: 0 0 auto;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
   color: var(--text-faint);
 }
 
@@ -2331,54 +2344,72 @@ textarea:focus-visible,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color 0.15s;
 }
 .calendar-card-body:hover .calendar-card-subject { color: var(--text); }
-.calendar-card-subject.is-untitled { font-style: italic; opacity: 0.6; }
+.calendar-card-subject.is-untitled { font-style: italic; opacity: 0.55; }
 
 .calendar-card-badge {
   flex: 0 0 auto;
   font-size: 10px;
-  padding: 2px 6px;
-  border-radius: 4px;
+  letter-spacing: 0.03em;
+  padding: 3px 7px;
+  border-radius: 999px;
   background: var(--glass);
+  border: 1px solid var(--glass-border-soft);
   color: var(--text-faint);
 }
-.calendar-card-badge.is-invalid { color: #ff8a8f; }
+.calendar-card-badge.is-invalid { color: #ff8a8f; border-color: rgba(255, 138, 143, 0.35); }
 
 /* Inline edit — mirrors the description-preset editing interaction. */
-.calendar-card.is-editing { gap: 6px; flex-wrap: wrap; }
-.calendar-edit-times { display: flex; align-items: center; gap: 4px; }
+.calendar-card.is-editing {
+  gap: 6px;
+  flex-wrap: wrap;
+  border-color: rgba(139, 147, 255, 0.45);
+}
+.calendar-edit-times { display: flex; align-items: center; gap: 4px; color: var(--text-faint); }
 .calendar-edit-time {
-  width: 82px;
+  width: 84px;
   font-size: 11px;
-  padding: 3px 4px;
-  border: 1px solid var(--glass-border);
-  border-radius: 4px;
-  background: var(--bg);
+  font-variant-numeric: tabular-nums;
+  padding: 5px 6px;
+  border: 1px solid var(--glass-border-soft);
+  border-radius: 8px;
+  background: var(--field);
   color: var(--text);
+}
+.calendar-edit-time:focus,
+.calendar-edit-input:focus {
+  outline: none;
+  border-color: rgba(139, 147, 255, 0.6);
 }
 .calendar-edit-input {
   flex: 1 1 120px;
   min-width: 0;
   font-size: 12px;
-  padding: 4px 6px;
-  border: 1px solid var(--accent);
-  border-radius: 4px;
-  background: var(--bg);
+  padding: 6px 8px;
+  border: 1px solid var(--glass-border);
+  border-radius: 8px;
+  background: var(--field);
   color: var(--text);
 }
 .calendar-edit-btn {
   flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
-  border: 1px solid var(--glass-border);
-  border-radius: 4px;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--glass-border-soft);
+  border-radius: 8px;
   background: var(--glass);
   color: var(--text-muted);
   cursor: pointer;
   font-size: 11px;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
 }
-.calendar-edit-btn:hover { color: var(--text); border-color: var(--accent); }
+.calendar-edit-btn:hover {
+  color: var(--text);
+  border-color: var(--glass-border);
+  background: var(--glass-strong);
+}
 
 .calendar-actions {
   margin-top: 8px;
@@ -2386,37 +2417,61 @@ textarea:focus-visible,
   flex-direction: column;
   gap: 6px;
 }
-.calendar-summary { font-size: 11px; color: var(--text-faint); }
+.calendar-summary {
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
 .calendar-log-btn { width: 100%; }
-.calendar-log-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.calendar-log-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+.calendar-auto-btn { width: 100%; }
 
 /* Settings: access state + calendar picker */
-.calendar-access { font-size: 12px; color: var(--text-faint); margin-bottom: 6px; }
+.calendar-access { font-size: 12px; color: var(--text-faint); margin-bottom: 6px; line-height: 1.5; }
 .calendar-access.ok { color: var(--accent-2); }
 .calendar-access.warn { color: #ffd479; }
 
 .calendar-hint { font-size: 11px; color: var(--text-faint); margin-top: 6px; line-height: 1.5; }
 .calendar-hint code {
   display: block;
-  margin-top: 4px;
-  padding: 5px 6px;
-  border-radius: 4px;
-  background: var(--bg);
+  margin-top: 5px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--field);
+  border: 1px solid var(--glass-border-soft);
   color: var(--text);
   font-size: 10px;
   user-select: all;
+  cursor: pointer;
   word-break: break-all;
+  transition: border-color 0.15s;
 }
+.calendar-hint code:hover { border-color: var(--glass-border); }
 
-.calendar-picker-list { display: flex; flex-direction: column; gap: 3px; margin: 6px 0; }
+.calendar-picker-list { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
 .calendar-picker-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   font-size: 12px;
   cursor: pointer;
+  padding: 3px 4px;
+  border-radius: 7px;
+  transition: background 0.15s;
 }
-.calendar-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; background: var(--text-faint); }
+.calendar-picker-row:hover { background: var(--glass); }
+.calendar-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--text-faint);
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.12);
+}
 .calendar-picker-name {
   flex: 1 1 auto;
   overflow: hidden;
@@ -2426,8 +2481,6 @@ textarea:focus-visible,
 }
 .calendar-picker-source { flex: 0 0 auto; font-size: 10px; color: var(--text-faint); }
 
-.calendar-auto-btn { width: 100%; }
-
 /* Stacked, not inline: at popup width an input plus two buttons on one row
    squeezes every label past legibility. */
 .calendar-ticket-bind {
@@ -2436,9 +2489,23 @@ textarea:focus-visible,
   gap: 5px;
   margin-top: 8px;
 }
-.calendar-ticket-bind .target-input { width: 100%; }
+.calendar-ticket-bind .target-input {
+  width: 100%;
+  text-align: left;
+  margin: 0;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--field);
+  border: 1px solid var(--glass-border-soft);
+  color: var(--text);
+  font-size: 12px;
+}
+.calendar-ticket-bind .target-input:focus {
+  outline: none;
+  border-color: rgba(139, 147, 255, 0.6);
+}
 .calendar-ticket-bind-row { display: flex; gap: 5px; }
-.calendar-ticket-bind-row .btn { flex: 1 1 0; font-size: 11px; padding: 5px 8px; }
-.calendar-ticket-state { font-size: 11px; color: var(--text-faint); margin-top: 4px; line-height: 1.4; }
+.calendar-ticket-bind-row .btn { flex: 1 1 0; font-size: 11px; padding: 7px 8px; border-radius: 8px; }
+.calendar-ticket-state { font-size: 11px; color: var(--text-faint); margin-top: 5px; line-height: 1.45; }
 .calendar-ticket-state.ok { color: var(--accent-2); }
 .calendar-ticket-state.warn { color: #ffd479; }

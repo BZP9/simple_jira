@@ -326,6 +326,10 @@ async function loadMeetings() {
 
     cards = toCards(meetings, existing, date);
     render();
+
+    // Let the form fit itself around what was just imported. This clamps the
+    // end at the next meeting; it does not move a start the user chose.
+    if (ctx.onMeetingsLoaded) ctx.onMeetingsLoaded(getMeetingIntervals());
   } catch (err) {
     el.list.innerHTML = "";
     if (err.status) renderAccess({ granted: false, status: err.status, error: err.message, reset: err.reset });

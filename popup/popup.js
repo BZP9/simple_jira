@@ -2,7 +2,10 @@
 "use strict";
 
 import { initCalendarUI, clearMeetings, onTicketChanged, getMeetingIntervals } from "./calendar-ui.js";
-import { busyIntervals, nextFreeSlot, hhmmFromMinutes } from "./services/worklog.js";
+import {
+  busyIntervals, nextFreeSlot, fitSessionAroundBusy,
+  hhmmFromMinutes, minutesFromHHMM
+} from "./services/worklog.js";
 
 let selectedTicket = null;
 let loggedMinutesToday = 0;
@@ -626,7 +629,8 @@ function showMainPage() {
     onLogged: async date => {
       await markJiraMutated();
       scheduleWorklogLoad(date, true);
-    }
+    },
+    onMeetingsLoaded: fitFormAroundMeetings
   });
 }
 
@@ -1736,6 +1740,28 @@ function setSmartStartTime() {
 
   // Calculate default end time
   updateDefaultEndTime(startMinutes);
+}
+
+// Fit the composed session around meetings that were just imported.
+//
+// Importing does NOT move a start the user picked: starting at 09:00 with a
+// 10:00 meeting still means 09:00, and the meeting only decides where that
+// session ends. The start shifts in one case only — when it sits inside a
+// meeting, where it cannot stand.
+function fitFormAroundMeetings(meetingIntervals) {
+  if (!meetingIntervals || !meetingIntervals.length) return;
+
+  const start = minutesFromHHMM(elements.startTime.value);
+  const end = minutesFromHHMM(elements.endTime.value);
+  if (Number.isNaN(start) || Number.isNaN(end)) return;
+
+  const busy = busyIntervals({ worklogs: loggedWorklogs, meetings: meetingIntervals });
+  const fit = fitSessionAroundBusy(start, end, busy, { dayEnd: WORK_END });
+  if (fit.start === start && fit.end === end) return;
+
+  elements.startTime.value = hhmmFromMinutes(fit.start);
+  elements.endTime.value = hhmmFromMinutes(fit.end);
+  syncFromSlot(fit);
 }
 
 // Keep the duration inputs and badges in step after a gap-derived slot.

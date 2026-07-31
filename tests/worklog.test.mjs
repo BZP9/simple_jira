@@ -173,3 +173,35 @@ test("afternoon meeting does not block a morning suggestion", () => {
   const busy = busyIntervals({ meetings: [{ startLocal: "15:00", endLocal: "16:00" }] });
   assert.deepEqual(nextFreeSlot(busy), { start: 540, end: 720 });
 });
+
+import { fitSessionAroundBusy } from "../popup/services/worklog.js";
+
+test("importing a later meeting clamps the end but leaves the start alone", () => {
+  // Start 09:00, meeting at 10:00 — still starting at 09:00.
+  const busy = busyIntervals({ meetings: [{ startLocal: "10:00", endLocal: "11:00" }] });
+  const fit = fitSessionAroundBusy(9 * 60, 12 * 60, busy);
+  assert.equal(fit.start, 540, "start must not move for a meeting that is merely later");
+  assert.equal(fit.end, 600, "end clamps to the meeting");
+  assert.equal(fit.movedStart, false);
+  assert.equal(fit.clampedEnd, true);
+});
+
+test("a start inside a meeting is the one case that moves it", () => {
+  const busy = busyIntervals({ meetings: [{ startLocal: "09:00", endLocal: "10:00" }] });
+  const fit = fitSessionAroundBusy(9 * 60 + 30, 12 * 60, busy);
+  assert.equal(fit.start, 600, "09:30 sits inside the meeting, so it moves to 10:00");
+  assert.equal(fit.movedStart, true);
+});
+
+test("a session that already ends before the next meeting is untouched", () => {
+  const busy = busyIntervals({ meetings: [{ startLocal: "14:00", endLocal: "15:00" }] });
+  const fit = fitSessionAroundBusy(9 * 60, 11 * 60, busy);
+  assert.deepEqual([fit.start, fit.end, fit.clampedEnd], [540, 660, false]);
+});
+
+test("moving the start past a stale end produces a usable session", () => {
+  const busy = busyIntervals({ meetings: [{ startLocal: "09:00", endLocal: "11:00" }] });
+  const fit = fitSessionAroundBusy(9 * 60, 10 * 60, busy);
+  assert.equal(fit.start, 660);
+  assert.ok(fit.end > fit.start, "end must end up after the moved start");
+});

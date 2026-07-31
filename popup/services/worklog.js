@@ -260,6 +260,52 @@ export function nextFreeSlot(busy, options = {}) {
 }
 
 /**
+ * Fit a session the user is already composing around known busy time.
+ *
+ * Importing meetings must not move a start the user has chosen: starting at
+ * 09:00 with a 10:00 meeting still means starting at 09:00 — the meeting only
+ * decides where that session *ends*. The start moves in exactly one case: it
+ * sits inside a meeting, where it cannot stand.
+ *
+ * Returns {start, end, movedStart, clampedEnd} in minutes.
+ */
+export function fitSessionAroundBusy(startMinutes, endMinutes, busy, options = {}) {
+  const { dayEnd, minMinutes } = { ...DAY_DEFAULTS, ...options };
+  const blocks = mergeIntervals(busy);
+
+  let start = startMinutes;
+  let movedStart = false;
+
+  // Only an actual overlap displaces the start.
+  for (const block of blocks) {
+    if (start >= block.start && start < block.end) {
+      start = block.end;
+      movedStart = true;
+    }
+  }
+
+  const nextBusy = blocks.find(block => block.start > start);
+  const ceiling = Math.min(nextBusy ? nextBusy.start : dayEnd, dayEnd);
+
+  let end = endMinutes;
+  let clampedEnd = false;
+
+  // A session may not run through the next meeting.
+  if (end > ceiling) {
+    end = ceiling;
+    clampedEnd = true;
+  }
+
+  // If the start moved, the old end may now be behind it.
+  if (end <= start) {
+    end = Math.min(start + Math.max(minMinutes, 60), ceiling);
+    clampedEnd = true;
+  }
+
+  return { start, end, movedStart, clampedEnd };
+}
+
+/**
  * Worklogs belonging to one person on one local date. The Jira endpoint returns
  * every author's entries for the whole issue, so both filters live here.
  */
