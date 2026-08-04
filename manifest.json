@@ -4,6 +4,8 @@
   "version": "1.0.0",
   "description": "Track work hours and log time to Jira Cloud tickets. View daily logged time, search tickets, and submit worklogs directly from your browser.",
   "icons": {
+    "16": "icons/icon-16.svg",
+    "32": "icons/icon-32.svg",
     "48": "icons/icon-48.svg",
     "96": "icons/icon-96.svg"
   },
@@ -15,6 +17,8 @@
   ],
   "browser_action": {
     "default_icon": {
+      "16": "icons/icon-16.svg",
+      "32": "icons/icon-32.svg",
       "48": "icons/icon-48.svg"
     },
     "default_title": "Simple Jira Worklog",
