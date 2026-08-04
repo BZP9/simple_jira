@@ -81,7 +81,69 @@ document.addEventListener("DOMContentLoaded", async () => {
   } catch (err) {
     reportFatal("startup", err);
   }
+  installFlashDiagnostics();
 });
+
+// TEMP DIAGNOSTIC (remove after bug is found) — two CSS-only theories for the
+// calendar-switch flash were tried and both still showed a flash, so instead
+// of guessing a third, this instruments the actual DOM to see what's
+// happening: does #main-page's display genuinely flip to visible (a real
+// page-swap bug), does the popup window's outer size change (a resize
+// repaint), or does neither fire (pure GPU compositor artifact, invisible to
+// the DOM entirely)?
+//
+// The events fire too fast/numerous to read live, so nothing prints as it
+// happens. Instead every event is pushed into a ring buffer, and 800ms after
+// the LAST event (i.e. once things go quiet again after a month switch) the
+// whole buffer prints as one table and clears. Just switch month once, wait
+// a beat, then read the table that appears.
+function installFlashDiagnostics() {
+  const t0 = performance.now();
+  const buf = [];
+  let last = {};
+  let flushTimer = null;
+
+  function push(source, value) {
+    // Dedupe: only record actual changes, not every observer callback firing
+    // with the same value (ResizeObserver/MutationObserver both do this).
+    if (last[source] === value) return;
+    last[source] = value;
+    buf.push({ t: `+${(performance.now() - t0).toFixed(1)}ms`, source, value });
+    clearTimeout(flushTimer);
+    flushTimer = setTimeout(() => {
+      if (buf.length) {
+        console.log(`[flash-diag] ${buf.length} events (quiet period reached):`);
+        console.table(buf.splice(0, buf.length));
+      }
+    }, 800);
+  }
+
+  for (const id of ["main-page", "overview-page"]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    new MutationObserver(() => {
+      push(`#${id} style`, el.getAttribute("style"));
+    }).observe(el, { attributes: true, attributeFilter: ["style", "class"] });
+  }
+
+  new ResizeObserver(entries => {
+    for (const e of entries) push("document height (px)", Math.round(e.contentRect.height));
+  }).observe(document.documentElement);
+
+  window.addEventListener("resize", () => {
+    push("window size", `${window.innerWidth}x${window.innerHeight}`);
+  });
+
+  const cal = document.getElementById("overview-calendar");
+  if (cal) {
+    for (const ev of ["transitionstart", "transitionend", "animationstart", "animationend"]) {
+      cal.addEventListener(ev, e => push(`#overview-calendar ${ev}`, e.propertyName || e.animationName));
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    push("visibilitychange", document.visibilityState);
+  });
+}
 
 function initElements() {
   // Pages
@@ -1858,12 +1920,17 @@ function toggleTicketDropdown() {
 function openTicketDropdown() {
   elements.ticketDropdownMenu.style.display = "block";
   elements.ticketDropdownBtn.classList.add("open");
+  // Section clips overflow (.section { overflow: hidden }) so it can hug its
+  // content height; when no ticket is selected the section is short and that
+  // clip cuts the menu off entirely. Let it escape while open.
+  elements.ticketDropdownBtn.closest(".section")?.classList.add("ticket-dropdown-open");
   renderTicketDropdown();
 }
 
 function closeTicketDropdown() {
   elements.ticketDropdownMenu.style.display = "none";
   elements.ticketDropdownBtn.classList.remove("open");
+  elements.ticketDropdownBtn.closest(".section")?.classList.remove("ticket-dropdown-open");
 }
 
 // Merge pinned tickets (objects) with recent keys (labelled from the summary
@@ -3032,8 +3099,27 @@ function isDayMet(stats) {
   return stats.minutes >= dailyHoursTarget * 60 - tol;
 }
 
+// Tracks which month's DOM the grid currently holds, so a same-month
+// re-render (cache overlay landing, then the live Jira fetch landing on top
+// of that) updates the existing cells in place instead of tearing the whole
+// grid down and rebuilding it from an HTML string — that innerHTML rebuild on
+// every stats update, sometimes minutes after the month itself finished
+// blurring in, is what read as an unrelated flash/reframe.
+let renderedOverviewMonthKey = null;
+
 function renderMonthCalendar() {
-  const today = new Date().toISOString().split("T")[0];
+  const monthKey = `${overviewYear}-${overviewMonth}`;
+  if (monthKey !== renderedOverviewMonthKey) {
+    buildMonthCalendarSkeleton();
+    renderedOverviewMonthKey = monthKey;
+  }
+  updateMonthCalendarStats();
+}
+
+// Structure only: DOW headers + one cell per day, each with a stable
+// data-date and an always-present (possibly empty) .overview-day-hours span.
+// Built once per month so later stats passes never add/remove/replace nodes.
+function buildMonthCalendarSkeleton() {
   const monthNames = [
     "January","February","March","April","May","June",
     "July","August","September","October","November","December"
@@ -3043,6 +3129,7 @@ function renderMonthCalendar() {
   const numDays = new Date(overviewYear, overviewMonth + 1, 0).getDate();
   const firstDow = new Date(overviewYear, overviewMonth, 1).getDay();
   const startOffset = (firstDow + 6) % 7; // Mon=0 … Sun=6
+  const today = new Date().toISOString().split("T")[0];
 
   let html = "";
   const dowLabels = ["M","T","W","T","F","S","S"];
@@ -3052,6 +3139,37 @@ function renderMonthCalendar() {
   for (let i = 0; i < startOffset; i++) {
     html += `<div class="overview-day overview-day-empty"></div>`;
   }
+  for (let d = 1; d <= numDays; d++) {
+    const dateStr = `${overviewYear}-${String(overviewMonth + 1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+    const isFuture = dateStr > today;
+    const dataAttr = !isFuture ? `data-date="${escapeHtml(dateStr)}"` : "";
+    html += `<div class="overview-day" data-day="${d}" ${dataAttr}>` +
+      `<span class="overview-day-num">${d}</span>` +
+      `<span class="overview-day-hours"></span>` +
+      `</div>`;
+  }
+
+  elements.overviewCalendar.innerHTML = html;
+
+  // Click handlers for non-future days — bound once, here, not re-bound on
+  // every stats update (the nodes they're bound to now persist).
+  elements.overviewCalendar.querySelectorAll(".overview-day[data-date]").forEach(cell => {
+    cell.addEventListener("click", () => showDailyPage(cell.dataset.date));
+  });
+
+  // The hold-last-value rule in updateMonthCalendarStats only applies within
+  // a month (repeated stats passes as cache/fetch data lands); a genuine
+  // month change must still clear the pills here, once, or the new month
+  // would start out showing the previous month's met/partial/missed counts.
+  elements.overviewSummary.innerHTML = "";
+}
+
+// Content only: updates each existing cell's class + hour label from
+// overviewDayStats, and the summary pills. Safe to call as often as stats
+// change (cache overlay, live fetch landing) — never touches DOM structure.
+function updateMonthCalendarStats() {
+  const today = new Date().toISOString().split("T")[0];
+  const numDays = new Date(overviewYear, overviewMonth + 1, 0).getDate();
 
   let metCount = 0, partialCount = 0, missedCount = 0;
   let totalLoggedMinutes = 0;
@@ -3059,6 +3177,9 @@ function renderMonthCalendar() {
 
   for (let d = 1; d <= numDays; d++) {
     const dateStr = `${overviewYear}-${String(overviewMonth + 1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+    const cell = elements.overviewCalendar.querySelector(`.overview-day[data-day="${d}"]`);
+    if (!cell) continue;
+
     const dow = new Date(overviewYear, overviewMonth, d).getDay();
     const isWeekend = dow === 0 || dow === 6;
     const isFuture = dateStr > today;
@@ -3069,8 +3190,6 @@ function renderMonthCalendar() {
     if (stats && stats.loaded) totalLoggedMinutes += stats.minutes;
 
     let cls = "overview-day";
-    let hoursHtml = "";
-
     if (isToday) cls += " overview-day-today";
     if (isFuture) {
       cls += " overview-day-future";
@@ -3091,29 +3210,23 @@ function renderMonthCalendar() {
     } else {
       cls += " day-no-data";
     }
+    cell.className = cls;
 
+    const hoursEl = cell.querySelector(".overview-day-hours");
     if (stats && stats.loaded) {
       const h = Math.floor(stats.minutes / 60);
       const m = stats.minutes % 60;
-      const label = m > 0 ? `${h}h${m}m` : `${h}h`;
-      const color = isDayMet(stats)
+      hoursEl.textContent = m > 0 ? `${h}h${m}m` : `${h}h`;
+      hoursEl.style.color = isDayMet(stats)
         ? "#57e2b0"
         : stats.minutes > 0 ? "#ffd166" : "#ff8f7a";
-      hoursHtml = `<span class="overview-day-hours" style="color:${color}">${label}</span>`;
     } else if (!isFuture && !isWeekend) {
-      hoursHtml = `<span class="overview-day-hours" style="color:rgba(255,255,255,0.4)">?</span>`;
+      hoursEl.textContent = "?";
+      hoursEl.style.color = "rgba(255,255,255,0.4)";
+    } else {
+      hoursEl.textContent = "";
     }
-
-    const dataAttr = !isFuture ? `data-date="${escapeHtml(dateStr)}"` : "";
-    html += `<div class="${cls}" ${dataAttr}><span class="overview-day-num">${d}</span>${hoursHtml}</div>`;
   }
-
-  elements.overviewCalendar.innerHTML = html;
-
-  // Click handlers for non-future days
-  elements.overviewCalendar.querySelectorAll(".overview-day[data-date]").forEach(cell => {
-    cell.addEventListener("click", () => showDailyPage(cell.dataset.date));
-  });
 
   // Total logged vs. target for the whole month (just for fun — not gated on
   // any API call, purely derived from whatever's in overviewDayStats so far)
@@ -3125,15 +3238,17 @@ function renderMonthCalendar() {
       `<span class="overview-hours-target">${formatMinutes(targetMinutes)} target</span>`;
   }
 
-  // Summary bar
+  // Summary pills. Held at their last value rather than cleared to "" when
+  // nothing's loaded yet (matches the hold()-not-snap rule in damp.js) — a
+  // same-month re-render that hasn't found any stats YET should leave the
+  // pills as they were rather than collapsing them to nothing and popping
+  // them back a moment later.
   const totalLoaded = Object.values(overviewDayStats).filter(s => s.loaded).length;
   if (totalLoaded > 0) {
     elements.overviewSummary.innerHTML =
       `<span class="overview-stat"><span class="overview-stat-dot" style="background:#57e2b0"></span>${metCount} met</span>` +
       `<span class="overview-stat"><span class="overview-stat-dot" style="background:#ffd166"></span>${partialCount} partial</span>` +
       `<span class="overview-stat"><span class="overview-stat-dot" style="background:#ff8f7a"></span>${missedCount} missed</span>`;
-  } else {
-    elements.overviewSummary.innerHTML = "";
   }
 }
 

@@ -77,6 +77,20 @@ header h1 {
   overflow: hidden;
 }
 
+/* The ticket dropdown menu is position:absolute and opens below its button.
+   When no ticket is selected, worklog-section is display:none and .log-card
+   shrinks to fit — .section's overflow:hidden then clips the menu entirely,
+   so it "opens" (display:block) but is invisible. Let the section escape
+   clipping only while the menu is actually open. */
+.section.ticket-dropdown-open {
+  overflow: visible;
+  /* Escaping the clip isn't enough on its own: the next .section card is a
+     later DOM sibling with the same (auto) stacking order, so it still
+     paints on top of the overflowing menu. Lift this section above it. */
+  position: relative;
+  z-index: 10;
+}
+
 .section h2 {
   margin: 0 0 12px 0;
   font-size: 14px;
@@ -1843,6 +1857,37 @@ body.submitting .container {
 
 .error-message { color: #ff8f7a; }
 .no-results, .loading { color: var(--text-muted); }
+
+/* TEMP DIAGNOSTIC (remove after testing) — white flash on month switch.
+   Theory (yours): the popup window auto-sizes to content, so anything that
+   changes the page height makes the browser resize and repaint the popup —
+   and the surface it repaints over is the browser's default popup canvas,
+   which is WHITE because `color-scheme: dark` sits on `body` (below) instead
+   of the root element. Three separate height changes fire per month switch:
+     1. grid row count, 5 rows vs 6 (Feb->Mar 2026, Jul->Aug 2026: +47px)
+     2. the stat pills, cleared to "" while overviewDayStats is empty
+        (popup.js:3136) then re-added when data lands
+     3. #overview-status flipping display:none <-> block (popup.js:3305)
+   Fix each: dark root canvas, and pin all three heights so nothing reframes. */
+:root { color-scheme: dark; }
+/* 6 day rows + header row, always: 19 + 3 + 6*44 + 5*3 */
+.overview-calendar { min-height: 301px; }
+.overview-summary { min-height: 22px; }
+#overview-status { display: block; min-height: 33px; }
+
+/* TEMP DIAGNOSTIC #2 (remove after testing) — slow-mo pinned the flash to the
+   instant .switching gets added (blur-out transition START), before anything
+   else in the callback has run. Nothing fires in that window except the CSS
+   transition itself starting — so this points back at the very first theory:
+   animating `filter` on #overview-calendar while it sits inside
+   .overview-section's `backdrop-filter` ancestor forces a new compositing
+   surface right at transition-start; that surface's first paint is blank.
+   Dropping backdrop-filter here (only) removes the surface promotion. */
+.overview-section {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: var(--glass-strong);
+}
 
 /* Overview calendar — dark tuned */
 .overview-month-title { color: var(--text); }
