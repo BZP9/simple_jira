@@ -26,7 +26,18 @@ let wiggleMaxMinutes = 10;
 let overviewYear = new Date().getFullYear();
 let overviewMonth = new Date().getMonth(); // 0-indexed
 let overviewDayStats = {}; // { 'YYYY-MM-DD': { minutes, loaded } }
-let isLoadingOverview = false;
+// Count, not a boolean: concurrent overview loads are now possible (an older
+// request is left to finish rather than blocked — see overviewRequestId), so
+// the reload button must stay disabled until ALL of them have settled, not
+// just until whichever one's own finally happens to run first.
+let overviewLoadsPending = 0;
+// Same pattern as currentRequestId above, scoped to the overview month load:
+// each loadMonthOverview() call stamps its own id and checks it before every
+// render/status write. Without this, switching months while a live Jira
+// fetch for the PREVIOUS month is still in flight let that stale fetch
+// render into the month now on screen the moment it finally resolved —
+// an unrelated repaint at a completely unpredictable time.
+let overviewRequestId = 0;
 
 // Constants for validation
 const MAX_DOMAIN_LENGTH = 100;
@@ -3037,8 +3048,27 @@ function isDayMet(stats) {
   return stats.minutes >= dailyHoursTarget * 60 - tol;
 }
 
+// Tracks which month's DOM the grid currently holds, so a same-month
+// re-render (cache overlay landing, then the live Jira fetch landing on top
+// of that) updates the existing cells in place instead of tearing the whole
+// grid down and rebuilding it from an HTML string — that innerHTML rebuild on
+// every stats update, sometimes minutes after the month itself finished
+// blurring in, is what read as an unrelated flash/reframe.
+let renderedOverviewMonthKey = null;
+
 function renderMonthCalendar() {
-  const today = new Date().toISOString().split("T")[0];
+  const monthKey = `${overviewYear}-${overviewMonth}`;
+  if (monthKey !== renderedOverviewMonthKey) {
+    buildMonthCalendarSkeleton();
+    renderedOverviewMonthKey = monthKey;
+  }
+  updateMonthCalendarStats();
+}
+
+// Structure only: DOW headers + one cell per day, each with a stable
+// data-date and an always-present (possibly empty) .overview-day-hours span.
+// Built once per month so later stats passes never add/remove/replace nodes.
+function buildMonthCalendarSkeleton() {
   const monthNames = [
     "January","February","March","April","May","June",
     "July","August","September","October","November","December"
@@ -3048,6 +3078,7 @@ function renderMonthCalendar() {
   const numDays = new Date(overviewYear, overviewMonth + 1, 0).getDate();
   const firstDow = new Date(overviewYear, overviewMonth, 1).getDay();
   const startOffset = (firstDow + 6) % 7; // Mon=0 … Sun=6
+  const today = new Date().toISOString().split("T")[0];
 
   let html = "";
   const dowLabels = ["M","T","W","T","F","S","S"];
@@ -3057,6 +3088,37 @@ function renderMonthCalendar() {
   for (let i = 0; i < startOffset; i++) {
     html += `<div class="overview-day overview-day-empty"></div>`;
   }
+  for (let d = 1; d <= numDays; d++) {
+    const dateStr = `${overviewYear}-${String(overviewMonth + 1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+    const isFuture = dateStr > today;
+    const dataAttr = !isFuture ? `data-date="${escapeHtml(dateStr)}"` : "";
+    html += `<div class="overview-day" data-day="${d}" ${dataAttr}>` +
+      `<span class="overview-day-num">${d}</span>` +
+      `<span class="overview-day-hours"></span>` +
+      `</div>`;
+  }
+
+  elements.overviewCalendar.innerHTML = html;
+
+  // Click handlers for non-future days — bound once, here, not re-bound on
+  // every stats update (the nodes they're bound to now persist).
+  elements.overviewCalendar.querySelectorAll(".overview-day[data-date]").forEach(cell => {
+    cell.addEventListener("click", () => showDailyPage(cell.dataset.date));
+  });
+
+  // The hold-last-value rule in updateMonthCalendarStats only applies within
+  // a month (repeated stats passes as cache/fetch data lands); a genuine
+  // month change must still clear the pills here, once, or the new month
+  // would start out showing the previous month's met/partial/missed counts.
+  elements.overviewSummary.innerHTML = "";
+}
+
+// Content only: updates each existing cell's class + hour label from
+// overviewDayStats, and the summary pills. Safe to call as often as stats
+// change (cache overlay, live fetch landing) — never touches DOM structure.
+function updateMonthCalendarStats() {
+  const today = new Date().toISOString().split("T")[0];
+  const numDays = new Date(overviewYear, overviewMonth + 1, 0).getDate();
 
   let metCount = 0, partialCount = 0, missedCount = 0;
   let totalLoggedMinutes = 0;
@@ -3064,6 +3126,9 @@ function renderMonthCalendar() {
 
   for (let d = 1; d <= numDays; d++) {
     const dateStr = `${overviewYear}-${String(overviewMonth + 1).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+    const cell = elements.overviewCalendar.querySelector(`.overview-day[data-day="${d}"]`);
+    if (!cell) continue;
+
     const dow = new Date(overviewYear, overviewMonth, d).getDay();
     const isWeekend = dow === 0 || dow === 6;
     const isFuture = dateStr > today;
@@ -3074,8 +3139,6 @@ function renderMonthCalendar() {
     if (stats && stats.loaded) totalLoggedMinutes += stats.minutes;
 
     let cls = "overview-day";
-    let hoursHtml = "";
-
     if (isToday) cls += " overview-day-today";
     if (isFuture) {
       cls += " overview-day-future";
@@ -3096,29 +3159,23 @@ function renderMonthCalendar() {
     } else {
       cls += " day-no-data";
     }
+    cell.className = cls;
 
+    const hoursEl = cell.querySelector(".overview-day-hours");
     if (stats && stats.loaded) {
       const h = Math.floor(stats.minutes / 60);
       const m = stats.minutes % 60;
-      const label = m > 0 ? `${h}h${m}m` : `${h}h`;
-      const color = isDayMet(stats)
+      hoursEl.textContent = m > 0 ? `${h}h${m}m` : `${h}h`;
+      hoursEl.style.color = isDayMet(stats)
         ? "#57e2b0"
         : stats.minutes > 0 ? "#ffd166" : "#ff8f7a";
-      hoursHtml = `<span class="overview-day-hours" style="color:${color}">${label}</span>`;
     } else if (!isFuture && !isWeekend) {
-      hoursHtml = `<span class="overview-day-hours" style="color:rgba(255,255,255,0.4)">?</span>`;
+      hoursEl.textContent = "?";
+      hoursEl.style.color = "rgba(255,255,255,0.4)";
+    } else {
+      hoursEl.textContent = "";
     }
-
-    const dataAttr = !isFuture ? `data-date="${escapeHtml(dateStr)}"` : "";
-    html += `<div class="${cls}" ${dataAttr}><span class="overview-day-num">${d}</span>${hoursHtml}</div>`;
   }
-
-  elements.overviewCalendar.innerHTML = html;
-
-  // Click handlers for non-future days
-  elements.overviewCalendar.querySelectorAll(".overview-day[data-date]").forEach(cell => {
-    cell.addEventListener("click", () => showDailyPage(cell.dataset.date));
-  });
 
   // Total logged vs. target for the whole month (just for fun — not gated on
   // any API call, purely derived from whatever's in overviewDayStats so far)
@@ -3130,23 +3187,44 @@ function renderMonthCalendar() {
       `<span class="overview-hours-target">${formatMinutes(targetMinutes)} target</span>`;
   }
 
-  // Summary bar
+  // Summary pills. Held at their last value rather than cleared to "" when
+  // nothing's loaded yet (matches the hold()-not-snap rule in damp.js) — a
+  // same-month re-render that hasn't found any stats YET should leave the
+  // pills as they were rather than collapsing them to nothing and popping
+  // them back a moment later.
   const totalLoaded = Object.values(overviewDayStats).filter(s => s.loaded).length;
   if (totalLoaded > 0) {
     elements.overviewSummary.innerHTML =
       `<span class="overview-stat"><span class="overview-stat-dot" style="background:#57e2b0"></span>${metCount} met</span>` +
       `<span class="overview-stat"><span class="overview-stat-dot" style="background:#ffd166"></span>${partialCount} partial</span>` +
       `<span class="overview-stat"><span class="overview-stat-dot" style="background:#ff8f7a"></span>${missedCount} missed</span>`;
-  } else {
-    elements.overviewSummary.innerHTML = "";
   }
 }
 
 async function loadMonthOverview(year, month, forceRefresh = false) {
-  if (isLoadingOverview) return;
-  isLoadingOverview = true;
-  elements.overviewReloadBtn.disabled = true;
+  // Stamp this call. A newer navigation bumps overviewRequestId and is free
+  // to start its own fetch immediately — this one is left to finish
+  // naturally (the network request itself isn't aborted), but every
+  // render/status write below checks isStale() first, so whatever it
+  // eventually finds out never overwrites what's now on screen.
+  const requestId = ++overviewRequestId;
+  const isStale = () => requestId !== overviewRequestId;
 
+  overviewLoadsPending++;
+  elements.overviewReloadBtn.disabled = true;
+  // One finally for the WHOLE call, wrapping every exit path (including the
+  // isStale() early-returns below) — overviewLoadsPending must decrement
+  // exactly once per call regardless of which branch it left through, or a
+  // stale request that exits early leaks a permanently-disabled button.
+  try {
+    await loadMonthOverviewBody(year, month, forceRefresh, isStale);
+  } finally {
+    overviewLoadsPending = Math.max(0, overviewLoadsPending - 1);
+    if (overviewLoadsPending === 0) elements.overviewReloadBtn.disabled = false;
+  }
+}
+
+async function loadMonthOverviewBody(year, month, forceRefresh, isStale) {
   const pad = n => String(n).padStart(2, "0");
   const startDate = `${year}-${pad(month + 1)}-01`;
   const lastDay = new Date(year, month + 1, 0).getDate();
@@ -3181,6 +3259,11 @@ async function loadMonthOverview(year, month, forceRefresh = false) {
     }
     cacheCursor.setDate(cacheCursor.getDate() + 1);
   }
+  // A newer navigation already owns the screen — this pass's cache overlay
+  // still happened (harmless, keyed by absolute date), but rendering with it
+  // now would just repaint the CURRENT month using data that arrived for a
+  // request nobody's waiting on anymore.
+  if (isStale()) return;
   renderMonthCalendar();
 
   // Skip the live fetch (myself + JQL search + one worklog request per
@@ -3188,29 +3271,29 @@ async function loadMonthOverview(year, month, forceRefresh = false) {
   // nothing has been mutated since. The reload button always sets
   // forceRefresh to bypass this.
   if (!forceRefresh && await isScopeFresh(monthScope)) {
+    if (isStale()) return;
     const cachedAt = await getCachedMonthTimestamp(monthScope);
     const when = cachedAt ? ` · updated ${formatRelativeTime(cachedAt)}` : "";
     showOverviewStatus(`Cached${when} (tap ↻ to refresh)`, "info");
-    isLoadingOverview = false;
-    elements.overviewReloadBtn.disabled = false;
     return;
   }
 
   // Fetch from API
+  if (isStale()) return;
   showOverviewStatus("Loading from Jira...", "loading");
   try {
     const domain = await getJiraDomain();
-    if (!domain) { showOverviewStatus("Not logged in", "error"); return; }
+    if (!domain) { if (!isStale()) showOverviewStatus("Not logged in", "error"); return; }
 
     const meResp = await jiraFetch(`https://${domain}/rest/api/3/myself`);
-    if (!meResp.ok) { showOverviewStatus("Connection failed", "error"); return; }
+    if (!meResp.ok) { if (!isStale()) showOverviewStatus("Connection failed", "error"); return; }
     const me = await meResp.json();
     const accountId = me.accountId;
 
     // Single JQL to get all tickets with worklogs this month
     const jql = `worklogDate >= "${startDate}" AND worklogDate <= "${endDate}" AND worklogAuthor = currentUser()`;
     const searchResp = await jiraSearchIssues(domain, jql, ["key"], 100);
-    if (!searchResp.ok) { showOverviewStatus("Failed to fetch month data", "error"); return; }
+    if (!searchResp.ok) { if (!isStale()) showOverviewStatus("Failed to fetch month data", "error"); return; }
 
     const searchResult = await searchResp.json();
     const ticketKeys = (searchResult.issues || []).map(i => i.key);
@@ -3288,6 +3371,10 @@ async function loadMonthOverview(year, month, forceRefresh = false) {
     await setCachedMonthStats(monthScope, snapshot);
 
     await markScopeFetched(monthScope);
+    // Everything above (cache writes, month snapshot, fetch guard) is valid
+    // and worth keeping regardless of staleness — only the actual repaint of
+    // whatever's on screen right now needs to be current-request-only.
+    if (isStale()) return;
     renderMonthCalendar();
 
     const loggedDays = Object.keys(dayAccum).length;
@@ -3298,10 +3385,7 @@ async function loadMonthOverview(year, month, forceRefresh = false) {
       "info"
     );
   } catch (err) {
-    showOverviewStatus(`Error: ${sanitizeString(err.message, 100)}`, "error");
-  } finally {
-    isLoadingOverview = false;
-    elements.overviewReloadBtn.disabled = false;
+    if (!isStale()) showOverviewStatus(`Error: ${sanitizeString(err.message, 100)}`, "error");
   }
 }
 
