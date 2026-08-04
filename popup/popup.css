@@ -1365,14 +1365,22 @@ header h1 {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
   gap: 3px;
-  /* Smooth month-to-month swaps: only THIS grid blurs/fades (scoped here, not
-     on the page or section), driven by the .switching class toggled in
-     transitionCalendar(). Constant 0.2s each way. */
-  transition: filter 0.2s ease, opacity 0.2s ease;
+  /* Smooth month-to-month swaps: only THIS grid scales/fades (scoped here,
+     not on the page or section), driven by the .switching class toggled in
+     transitionCalendar(). Constant 0.2s each way.
+     transform + opacity ONLY — deliberately not `filter`. Both promote the
+     element to its own compositor layer, but `filter` on a descendant of a
+     `backdrop-filter` ancestor (.overview-section) forces that ancestor to
+     rebuild its OWN backdrop surface every time the animation starts; the
+     blank first paint of that rebuild is what read as a white/ghost flash on
+     month switch. transform/opacity don't trigger that rebuild — they're the
+     two properties every animation guideline (this one included) restricts
+     motion to for exactly this reason: compositor-only, no layout/paint. */
+  transition: transform 0.2s ease, opacity 0.2s ease;
 }
 
 .overview-calendar.switching {
-  filter: blur(9px);
+  transform: scale(0.97);
   opacity: 0.3;
 }
 
@@ -1471,6 +1479,13 @@ header h1 {
    ===================================================================== */
 
 :root {
+  /* Popup windows auto-resize natively as content height changes (see the
+     containment block below). During that native resize the browser can
+     paint a frame before this page's own dark background has been laid
+     down — and the browser's OWN default canvas for that gap is light,
+     because color-scheme was only ever set on body, one level too low to
+     cover it. Living on :root, it governs that gap too. */
+  color-scheme: dark;
   --bg: #06070c;
   --text: rgba(255, 255, 255, 0.92);
   --text-muted: rgba(255, 255, 255, 0.55);
@@ -1491,7 +1506,6 @@ header h1 {
 }
 
 body {
-  color-scheme: dark;
   background: var(--bg);
   color: var(--text);
   position: relative;
@@ -1858,36 +1872,24 @@ body.submitting .container {
 .error-message { color: #ff8f7a; }
 .no-results, .loading { color: var(--text-muted); }
 
-/* TEMP DIAGNOSTIC (remove after testing) — white flash on month switch.
-   Theory (yours): the popup window auto-sizes to content, so anything that
-   changes the page height makes the browser resize and repaint the popup —
-   and the surface it repaints over is the browser's default popup canvas,
-   which is WHITE because `color-scheme: dark` sits on `body` (below) instead
-   of the root element. Three separate height changes fire per month switch:
-     1. grid row count, 5 rows vs 6 (Feb->Mar 2026, Jul->Aug 2026: +47px)
-     2. the stat pills, cleared to "" while overviewDayStats is empty
-        (popup.js:3136) then re-added when data lands
-     3. #overview-status flipping display:none <-> block (popup.js:3305)
-   Fix each: dark root canvas, and pin all three heights so nothing reframes. */
-:root { color-scheme: dark; }
-/* 6 day rows + header row, always: 19 + 3 + 6*44 + 5*3 */
-.overview-calendar { min-height: 301px; }
+/* Overview page height containment. Extension popups auto-size natively to
+   content height, so any element in here that changes size mid-view forces
+   a real native window resize — which is its own repaint event, independent
+   of any CSS transition running at the time. Three things vary per month:
+   grid row count (5 vs 6 weeks), the stat pills (empty until data loads),
+   and the status line (display:none <-> block). Pinning each to its
+   worst-case size is the actual contract: nothing inside this page may ever
+   change the popup's outer dimensions once it's open. `contain: layout`
+   backs that up structurally, not just numerically. */
+.overview-section {
+  contain: layout;
+}
+.overview-calendar {
+  /* 6 day rows + header row, always: 19 (header) + 6*44 (cells) + 6*3 (gaps) */
+  min-height: 301px;
+}
 .overview-summary { min-height: 22px; }
 #overview-status { display: block; min-height: 33px; }
-
-/* TEMP DIAGNOSTIC #2 (remove after testing) — slow-mo pinned the flash to the
-   instant .switching gets added (blur-out transition START), before anything
-   else in the callback has run. Nothing fires in that window except the CSS
-   transition itself starting — so this points back at the very first theory:
-   animating `filter` on #overview-calendar while it sits inside
-   .overview-section's `backdrop-filter` ancestor forces a new compositing
-   surface right at transition-start; that surface's first paint is blank.
-   Dropping backdrop-filter here (only) removes the surface promotion. */
-.overview-section {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  background: var(--glass-strong);
-}
 
 /* Overview calendar — dark tuned */
 .overview-month-title { color: var(--text); }

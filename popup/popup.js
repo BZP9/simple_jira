@@ -26,7 +26,18 @@ let wiggleMaxMinutes = 10;
 let overviewYear = new Date().getFullYear();
 let overviewMonth = new Date().getMonth(); // 0-indexed
 let overviewDayStats = {}; // { 'YYYY-MM-DD': { minutes, loaded } }
-let isLoadingOverview = false;
+// Count, not a boolean: concurrent overview loads are now possible (an older
+// request is left to finish rather than blocked — see overviewRequestId), so
+// the reload button must stay disabled until ALL of them have settled, not
+// just until whichever one's own finally happens to run first.
+let overviewLoadsPending = 0;
+// Same pattern as currentRequestId above, scoped to the overview month load:
+// each loadMonthOverview() call stamps its own id and checks it before every
+// render/status write. Without this, switching months while a live Jira
+// fetch for the PREVIOUS month is still in flight let that stale fetch
+// render into the month now on screen the moment it finally resolved —
+// an unrelated repaint at a completely unpredictable time.
+let overviewRequestId = 0;
 
 // Constants for validation
 const MAX_DOMAIN_LENGTH = 100;
@@ -81,69 +92,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   } catch (err) {
     reportFatal("startup", err);
   }
-  installFlashDiagnostics();
 });
-
-// TEMP DIAGNOSTIC (remove after bug is found) — two CSS-only theories for the
-// calendar-switch flash were tried and both still showed a flash, so instead
-// of guessing a third, this instruments the actual DOM to see what's
-// happening: does #main-page's display genuinely flip to visible (a real
-// page-swap bug), does the popup window's outer size change (a resize
-// repaint), or does neither fire (pure GPU compositor artifact, invisible to
-// the DOM entirely)?
-//
-// The events fire too fast/numerous to read live, so nothing prints as it
-// happens. Instead every event is pushed into a ring buffer, and 800ms after
-// the LAST event (i.e. once things go quiet again after a month switch) the
-// whole buffer prints as one table and clears. Just switch month once, wait
-// a beat, then read the table that appears.
-function installFlashDiagnostics() {
-  const t0 = performance.now();
-  const buf = [];
-  let last = {};
-  let flushTimer = null;
-
-  function push(source, value) {
-    // Dedupe: only record actual changes, not every observer callback firing
-    // with the same value (ResizeObserver/MutationObserver both do this).
-    if (last[source] === value) return;
-    last[source] = value;
-    buf.push({ t: `+${(performance.now() - t0).toFixed(1)}ms`, source, value });
-    clearTimeout(flushTimer);
-    flushTimer = setTimeout(() => {
-      if (buf.length) {
-        console.log(`[flash-diag] ${buf.length} events (quiet period reached):`);
-        console.table(buf.splice(0, buf.length));
-      }
-    }, 800);
-  }
-
-  for (const id of ["main-page", "overview-page"]) {
-    const el = document.getElementById(id);
-    if (!el) continue;
-    new MutationObserver(() => {
-      push(`#${id} style`, el.getAttribute("style"));
-    }).observe(el, { attributes: true, attributeFilter: ["style", "class"] });
-  }
-
-  new ResizeObserver(entries => {
-    for (const e of entries) push("document height (px)", Math.round(e.contentRect.height));
-  }).observe(document.documentElement);
-
-  window.addEventListener("resize", () => {
-    push("window size", `${window.innerWidth}x${window.innerHeight}`);
-  });
-
-  const cal = document.getElementById("overview-calendar");
-  if (cal) {
-    for (const ev of ["transitionstart", "transitionend", "animationstart", "animationend"]) {
-      cal.addEventListener(ev, e => push(`#overview-calendar ${ev}`, e.propertyName || e.animationName));
-    }
-  }
-  document.addEventListener("visibilitychange", () => {
-    push("visibilitychange", document.visibilityState);
-  });
-}
 
 function initElements() {
   // Pages
@@ -3253,10 +3202,29 @@ function updateMonthCalendarStats() {
 }
 
 async function loadMonthOverview(year, month, forceRefresh = false) {
-  if (isLoadingOverview) return;
-  isLoadingOverview = true;
-  elements.overviewReloadBtn.disabled = true;
+  // Stamp this call. A newer navigation bumps overviewRequestId and is free
+  // to start its own fetch immediately — this one is left to finish
+  // naturally (the network request itself isn't aborted), but every
+  // render/status write below checks isStale() first, so whatever it
+  // eventually finds out never overwrites what's now on screen.
+  const requestId = ++overviewRequestId;
+  const isStale = () => requestId !== overviewRequestId;
 
+  overviewLoadsPending++;
+  elements.overviewReloadBtn.disabled = true;
+  // One finally for the WHOLE call, wrapping every exit path (including the
+  // isStale() early-returns below) — overviewLoadsPending must decrement
+  // exactly once per call regardless of which branch it left through, or a
+  // stale request that exits early leaks a permanently-disabled button.
+  try {
+    await loadMonthOverviewBody(year, month, forceRefresh, isStale);
+  } finally {
+    overviewLoadsPending = Math.max(0, overviewLoadsPending - 1);
+    if (overviewLoadsPending === 0) elements.overviewReloadBtn.disabled = false;
+  }
+}
+
+async function loadMonthOverviewBody(year, month, forceRefresh, isStale) {
   const pad = n => String(n).padStart(2, "0");
   const startDate = `${year}-${pad(month + 1)}-01`;
   const lastDay = new Date(year, month + 1, 0).getDate();
@@ -3291,6 +3259,11 @@ async function loadMonthOverview(year, month, forceRefresh = false) {
     }
     cacheCursor.setDate(cacheCursor.getDate() + 1);
   }
+  // A newer navigation already owns the screen — this pass's cache overlay
+  // still happened (harmless, keyed by absolute date), but rendering with it
+  // now would just repaint the CURRENT month using data that arrived for a
+  // request nobody's waiting on anymore.
+  if (isStale()) return;
   renderMonthCalendar();
 
   // Skip the live fetch (myself + JQL search + one worklog request per
@@ -3298,29 +3271,29 @@ async function loadMonthOverview(year, month, forceRefresh = false) {
   // nothing has been mutated since. The reload button always sets
   // forceRefresh to bypass this.
   if (!forceRefresh && await isScopeFresh(monthScope)) {
+    if (isStale()) return;
     const cachedAt = await getCachedMonthTimestamp(monthScope);
     const when = cachedAt ? ` · updated ${formatRelativeTime(cachedAt)}` : "";
     showOverviewStatus(`Cached${when} (tap ↻ to refresh)`, "info");
-    isLoadingOverview = false;
-    elements.overviewReloadBtn.disabled = false;
     return;
   }
 
   // Fetch from API
+  if (isStale()) return;
   showOverviewStatus("Loading from Jira...", "loading");
   try {
     const domain = await getJiraDomain();
-    if (!domain) { showOverviewStatus("Not logged in", "error"); return; }
+    if (!domain) { if (!isStale()) showOverviewStatus("Not logged in", "error"); return; }
 
     const meResp = await jiraFetch(`https://${domain}/rest/api/3/myself`);
-    if (!meResp.ok) { showOverviewStatus("Connection failed", "error"); return; }
+    if (!meResp.ok) { if (!isStale()) showOverviewStatus("Connection failed", "error"); return; }
     const me = await meResp.json();
     const accountId = me.accountId;
 
     // Single JQL to get all tickets with worklogs this month
     const jql = `worklogDate >= "${startDate}" AND worklogDate <= "${endDate}" AND worklogAuthor = currentUser()`;
     const searchResp = await jiraSearchIssues(domain, jql, ["key"], 100);
-    if (!searchResp.ok) { showOverviewStatus("Failed to fetch month data", "error"); return; }
+    if (!searchResp.ok) { if (!isStale()) showOverviewStatus("Failed to fetch month data", "error"); return; }
 
     const searchResult = await searchResp.json();
     const ticketKeys = (searchResult.issues || []).map(i => i.key);
@@ -3398,6 +3371,10 @@ async function loadMonthOverview(year, month, forceRefresh = false) {
     await setCachedMonthStats(monthScope, snapshot);
 
     await markScopeFetched(monthScope);
+    // Everything above (cache writes, month snapshot, fetch guard) is valid
+    // and worth keeping regardless of staleness — only the actual repaint of
+    // whatever's on screen right now needs to be current-request-only.
+    if (isStale()) return;
     renderMonthCalendar();
 
     const loggedDays = Object.keys(dayAccum).length;
@@ -3408,10 +3385,7 @@ async function loadMonthOverview(year, month, forceRefresh = false) {
       "info"
     );
   } catch (err) {
-    showOverviewStatus(`Error: ${sanitizeString(err.message, 100)}`, "error");
-  } finally {
-    isLoadingOverview = false;
-    elements.overviewReloadBtn.disabled = false;
+    if (!isStale()) showOverviewStatus(`Error: ${sanitizeString(err.message, 100)}`, "error");
   }
 }
 
