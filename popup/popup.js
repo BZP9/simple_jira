@@ -1858,12 +1858,17 @@ function toggleTicketDropdown() {
 function openTicketDropdown() {
   elements.ticketDropdownMenu.style.display = "block";
   elements.ticketDropdownBtn.classList.add("open");
+  // Section clips overflow (.section { overflow: hidden }) so it can hug its
+  // content height; when no ticket is selected the section is short and that
+  // clip cuts the menu off entirely. Let it escape while open.
+  elements.ticketDropdownBtn.closest(".section")?.classList.add("ticket-dropdown-open");
   renderTicketDropdown();
 }
 
 function closeTicketDropdown() {
   elements.ticketDropdownMenu.style.display = "none";
   elements.ticketDropdownBtn.classList.remove("open");
+  elements.ticketDropdownBtn.closest(".section")?.classList.remove("ticket-dropdown-open");
 }
 
 // Merge pinned tickets (objects) with recent keys (labelled from the summary

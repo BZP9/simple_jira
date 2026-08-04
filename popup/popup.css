@@ -77,6 +77,20 @@ header h1 {
   overflow: hidden;
 }
 
+/* The ticket dropdown menu is position:absolute and opens below its button.
+   When no ticket is selected, worklog-section is display:none and .log-card
+   shrinks to fit — .section's overflow:hidden then clips the menu entirely,
+   so it "opens" (display:block) but is invisible. Let the section escape
+   clipping only while the menu is actually open. Escaping the clip isn't
+   enough on its own though: the next .section card is a later DOM sibling
+   with the same (auto) stacking order, so it still paints on top of the
+   overflowing menu — lift this section above it too. */
+.section.ticket-dropdown-open {
+  overflow: visible;
+  position: relative;
+  z-index: 10;
+}
+
 .section h2 {
   margin: 0 0 12px 0;
   font-size: 14px;
