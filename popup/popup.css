@@ -7,7 +7,15 @@ body {
   padding: 0;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   font-size: 13px;
+  /* width stays a fixed 380px — the popup context has no real viewport to
+     resolve a percentage against, and 100% risked collapsing that auto-sized
+     bubble unpredictably. max-width is the side-panel accommodation: a
+     panel resized narrower than 380px shrinks the layout to fit instead of
+     clipping it. A panel wider than 380px just leaves margin, same as
+     today's popup would if it could be resized — a cosmetic gap, not a
+     regression. */
   width: 380px;
+  max-width: 100%;
   background: #f4f5f7;
 }
 
@@ -730,6 +738,52 @@ header h1 {
   font-size: 14px;
 }
 
+.git-repo-indicator {
+  font-size: 11px;
+  margin-top: -6px;
+  margin-bottom: 12px;
+  padding: 0 12px;
+  line-height: 1.4;
+}
+.git-repo-indicator.matched { color: var(--accent-2, #00875a); }
+.git-repo-indicator.unmatched { color: var(--text-faint, #97a0af); }
+
+.git-repo-quickbind {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.git-repo-quickpick {
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--field, #fff);
+  border: 1px solid var(--glass-border-soft, #dfe1e6);
+  color: var(--text, #172b4d);
+  font-size: 11px;
+}
+.git-repo-quickpick:focus {
+  outline: none;
+  border-color: rgba(139, 147, 255, 0.6);
+}
+
+.git-repo-newpath-row {
+  display: flex;
+  gap: 5px;
+}
+.git-repo-newpath-row .target-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.git-repo-newpath-row .btn {
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 7px 10px;
+  border-radius: 8px;
+}
+
 .selected-ticket #selected-ticket-summary {
   flex: 1;
   color: #172b4d;
@@ -941,6 +995,12 @@ header h1 {
   margin-bottom: 4px;
 }
 
+.desc-label-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .btn-save-preset {
   background: none;
   border: 1px solid #dfe1e6;
@@ -967,6 +1027,12 @@ header h1 {
   background: #e3fcef;
   border-color: #00875a;
   color: #00875a;
+}
+
+.btn-save-preset:disabled {
+  opacity: 0.5;
+  cursor: default;
+  pointer-events: none;
 }
 
 /* Submit Row */
@@ -2559,6 +2625,42 @@ textarea:focus-visible,
 .calendar-ticket-state { font-size: 11px; color: var(--text-faint); margin-top: 5px; line-height: 1.45; }
 .calendar-ticket-state.ok { color: var(--accent-2); }
 .calendar-ticket-state.warn { color: #ffd479; }
+
+.git-repo-list { display: flex; flex-direction: column; gap: 5px; width: 100%; }
+.git-repo-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--field);
+  border: 1px solid var(--glass-border-soft);
+  font-size: 11px;
+}
+.git-repo-row .git-repo-key {
+  flex: 0 0 auto;
+  font-weight: 600;
+  color: var(--accent-2);
+}
+.git-repo-row .git-repo-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.git-repo-row .git-repo-remove {
+  flex: 0 0 auto;
+  background: none;
+  border: none;
+  color: var(--text-faint);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 4px;
+}
+.git-repo-row .git-repo-remove:hover { color: #ff8f7a; }
 
 /* Fatal error banner — visible proof that something broke, rather than a
    popup that simply stops responding. */

@@ -7,6 +7,9 @@ import {
   hhmmFromMinutes, minutesFromHHMM
 } from "./services/worklog.js";
 import { createDamped } from "./services/damp.js";
+import { suggestDescription, OllamaError } from "./services/ollama.js";
+import * as gitlog from "./services/gitlog.js";
+import { getBindings as getGitRepoBindings, setBinding as setGitRepoBinding, removeBinding as removeGitRepoBinding, matchRepoPath, recentRepoPaths } from "./services/gitrepos.js";
 
 let selectedTicket = null;
 let loggedMinutesToday = 0;
@@ -196,6 +199,23 @@ function initElements() {
   elements.wiggleValue = document.getElementById("wiggle-value");
   elements.wiggleInputGroup = document.querySelector(".wiggle-input-group");
 
+  // AI-suggested description (local Ollama)
+  elements.aiSuggestEnabled = document.getElementById("ai-suggest-enabled");
+  elements.aiModel = document.getElementById("ai-model");
+  elements.aiSuggestInputGroup = document.getElementById("ai-suggest-input-group");
+  elements.aiSuggestBtn = document.getElementById("ai-suggest-btn");
+  elements.gitRepoIndicator = document.getElementById("git-repo-indicator");
+  elements.gitRepoIndicatorText = document.getElementById("git-repo-indicator-text");
+  elements.gitRepoQuickbind = document.getElementById("git-repo-quickbind");
+  elements.gitRepoQuickpick = document.getElementById("git-repo-quickpick");
+  elements.gitRepoNewpathRow = document.getElementById("git-repo-newpath-row");
+  elements.gitRepoNewpathInput = document.getElementById("git-repo-newpath-input");
+  elements.gitRepoNewpathConfirm = document.getElementById("git-repo-newpath-confirm");
+
+  // Git repo bindings (per exact ticket), used to pull the day's commits
+  // into the AI suggestion prompt
+  elements.gitRepoList = document.getElementById("git-repo-list");
+
   // Set default date to today
   elements.workDate.value = new Date().toISOString().split("T")[0];
   updateDateLabel();
@@ -332,6 +352,31 @@ function setupEventListeners() {
 
   // Save description preset
   elements.saveDescPreset.addEventListener("click", saveDescriptionPreset);
+
+  // AI-suggested description settings (persisted so they survive reopening)
+  elements.aiSuggestEnabled.addEventListener("change", async () => {
+    const enabled = elements.aiSuggestEnabled.checked;
+    elements.aiSuggestInputGroup.style.display = enabled ? "flex" : "none";
+    elements.aiSuggestBtn.style.display = enabled && selectedTicket ? "inline-flex" : "none";
+    updateGitRepoIndicator();
+    await browser.storage.local.set({ aiSuggestEnabled: enabled });
+  });
+
+  elements.aiModel.addEventListener("change", async () => {
+    const model = sanitizeString(elements.aiModel.value.trim(), 100) || "gemma4:latest";
+    elements.aiModel.value = model;
+    await browser.storage.local.set({ aiModel: model });
+  });
+
+  elements.aiSuggestBtn.addEventListener("click", generateAiSuggestion);
+
+  // Git repo bindings (per exact ticket) — inline quick-bind under the
+  // selected ticket, not a form in settings; see updateGitRepoIndicator.
+  elements.gitRepoQuickpick.addEventListener("change", handleGitRepoQuickpickChange);
+  elements.gitRepoNewpathConfirm.addEventListener("click", confirmGitRepoNewPath);
+  elements.gitRepoNewpathInput.addEventListener("keydown", e => {
+    if (e.key === "Enter") { e.preventDefault(); confirmGitRepoNewPath(); }
+  });
 
   // Overview mode
   elements.overviewBtn.addEventListener("click", showOverviewPage);
@@ -756,7 +801,9 @@ async function checkLoginStatus() {
     "wiggleEnabled",
     "wiggleValue",
     "rememberTicket",
-    "lastTicket"
+    "lastTicket",
+    "aiSuggestEnabled",
+    "aiModel"
   ]);
 
   if (data.jiraDomain && data.jiraEmail && data.jiraToken) {
@@ -771,6 +818,13 @@ async function checkLoginStatus() {
     elements.wiggleEnabled.checked = wiggleEnabled;
     elements.wiggleValue.value = wiggleMaxMinutes;
     elements.wiggleInputGroup.style.display = wiggleEnabled ? "flex" : "none";
+
+    // Restore AI-suggest preference. The button's own visibility (only
+    // relevant once a ticket is selected) is handled in selectTicket, called
+    // just below — so this must run first.
+    elements.aiSuggestEnabled.checked = data.aiSuggestEnabled || false;
+    elements.aiModel.value = data.aiModel || "gemma4:latest";
+    elements.aiSuggestInputGroup.style.display = elements.aiSuggestEnabled.checked ? "flex" : "none";
 
     // Memory mode: default on. Restore whichever ticket was last selected
     // immediately, independent of the day's worklog load (which can be slow
@@ -801,6 +855,7 @@ function showMainPage() {
   elements.mainPage.style.display = "block";
   renderTicketDropdown();
   renderDescriptionPresets();
+  renderGitRepoList();
 
   // Context seam: the calendar UI reads current state through these rather than
   // reaching into popup globals, so either side can be reworked alone.
@@ -1834,6 +1889,8 @@ function selectTicket(key, summary) {
   elements.selectedTicketKey.textContent = key;
   elements.selectedTicketSummary.textContent = summary;
   elements.worklogSection.style.display = "block";
+  elements.aiSuggestBtn.style.display = elements.aiSuggestEnabled.checked ? "inline-flex" : "none";
+  updateGitRepoIndicator();
   elements.searchResults.innerHTML = "";
   elements.ticketSearch.value = "";
 
@@ -2118,6 +2175,8 @@ function clearSelectedTicket() {
   selectedTicket = null;
   editingWorklog = null;
   elements.worklogSection.style.display = "none";
+  elements.aiSuggestBtn.style.display = "none";
+  elements.gitRepoIndicator.style.display = "none";
   elements.worklogDesc.value = "";
   elements.submitWorklog.textContent = "Log Work";
   // Reset pin button
@@ -2844,6 +2903,213 @@ async function renderDescriptionPresets() {
       requestDeletePreset(parseInt(chip.dataset.index), chip);
     });
   });
+}
+
+// ===== Git Repo Bindings (per exact ticket) =====
+//
+// Maps ONE exact ticket key to a local repo path, so the AI suggestion
+// (below) knows which repo to pull that day's commits from. Not per
+// project-prefix: a shared request-queue project can span several services
+// each with their own repo, so there is no way to derive the right repo from
+// a ticket key alone — see services/gitrepos.js's header. Binding happens
+// inline under the selected ticket (updateGitRepoIndicator); this settings
+// list is just for reviewing/removing what's already bound.
+
+async function renderGitRepoList() {
+  const bindings = await getGitRepoBindings();
+  if (bindings.length === 0) {
+    elements.gitRepoList.innerHTML = "";
+  } else {
+    elements.gitRepoList.innerHTML = bindings
+      .map(b => `
+        <div class="git-repo-row" data-ticket-key="${escapeHtml(b.ticketKey)}">
+          <span class="git-repo-key">${escapeHtml(b.ticketKey)}</span>
+          <span class="git-repo-path" title="${escapeHtml(b.path)}">${escapeHtml(b.path)}</span>
+          <button class="git-repo-remove" title="Remove binding">&times;</button>
+        </div>`)
+      .join("");
+
+    elements.gitRepoList.querySelectorAll(".git-repo-row").forEach(row => {
+      row.querySelector(".git-repo-remove").addEventListener("click", async () => {
+        await removeGitRepoBinding(row.dataset.ticketKey);
+        renderGitRepoList();
+      });
+    });
+  }
+
+  // Bindings may have just changed out from under whichever ticket is
+  // currently selected — keep the indicator honest.
+  updateGitRepoIndicator();
+}
+
+// Surfaces, right next to the selected ticket, whether it actually resolves
+// to a bound repo — this is the thing that was missing when a prefix typo
+// silently produced a binding that matched nothing: there was no way to see
+// that from the log view, only by cross-checking the settings list. When
+// unbound, this doubles as the bind UI itself (quick-pick a recent repo, or
+// type a new path) rather than sending you off to settings.
+async function updateGitRepoIndicator() {
+  if (!elements.gitRepoIndicator) return;
+
+  if (!selectedTicket || !elements.aiSuggestEnabled.checked) {
+    elements.gitRepoIndicator.style.display = "none";
+    elements.gitRepoQuickbind.style.display = "none";
+    elements.gitRepoNewpathRow.style.display = "none";
+    return;
+  }
+
+  const bindings = await getGitRepoBindings();
+  const repoPath = matchRepoPath(selectedTicket.key, bindings);
+
+  elements.gitRepoIndicator.style.display = "block";
+  elements.gitRepoNewpathRow.style.display = "none";
+  elements.gitRepoNewpathInput.value = "";
+
+  if (repoPath) {
+    const repoName = repoPath.split("/").filter(Boolean).pop() || repoPath;
+    elements.gitRepoIndicatorText.textContent = `🔗 Git: ${repoName}`;
+    elements.gitRepoIndicator.className = "git-repo-indicator matched";
+    elements.gitRepoIndicator.title = repoPath;
+    elements.gitRepoQuickbind.style.display = "none";
+  } else {
+    elements.gitRepoIndicatorText.textContent =
+      `No git repo linked for ${selectedTicket.key} — AI suggestion won't include commits`;
+    elements.gitRepoIndicator.className = "git-repo-indicator unmatched";
+    elements.gitRepoIndicator.title = "";
+    elements.gitRepoQuickbind.style.display = "block";
+    populateGitRepoQuickpick(bindings);
+  }
+}
+
+function populateGitRepoQuickpick(bindings) {
+  const options = ['<option value="">Link this ticket to a repo…</option>'];
+  for (const path of recentRepoPaths(bindings)) {
+    options.push(`<option value="${escapeHtml(path)}">${escapeHtml(path)}</option>`);
+  }
+  options.push('<option value="__new__">+ New path…</option>');
+  elements.gitRepoQuickpick.innerHTML = options.join("");
+}
+
+async function bindSelectedTicketToRepo(path) {
+  if (!selectedTicket) return;
+  try {
+    await setGitRepoBinding(selectedTicket.key, path);
+    updateGitRepoIndicator();
+    renderGitRepoList();
+  } catch (err) {
+    elements.gitRepoIndicatorText.textContent = sanitizeString(err.message, 150);
+  }
+}
+
+function handleGitRepoQuickpickChange() {
+  const value = elements.gitRepoQuickpick.value;
+  if (!value) return;
+  if (value === "__new__") {
+    elements.gitRepoNewpathRow.style.display = "flex";
+    elements.gitRepoNewpathInput.focus();
+    return;
+  }
+  bindSelectedTicketToRepo(value);
+}
+
+function confirmGitRepoNewPath() {
+  const path = elements.gitRepoNewpathInput.value.trim();
+  if (!path) return;
+  bindSelectedTicketToRepo(path);
+}
+
+// ===== AI Suggested Description (local Ollama) =====
+
+const AI_SUGGEST_TIMEOUT_MS = 30000; // longer than background's own OLLAMA_TIMEOUT (25s)
+let isGeneratingSuggestion = false;
+
+// That ticket's git commits for the given date, from whichever repo its
+// prefix is bound to. Never throws: no binding, no native host, or a git
+// error should all just mean "no git context for this suggestion" rather
+// than blocking it — the AI suggestion is still useful from ticket +
+// past-description context alone.
+async function getGitCommitsForTicket(ticketKey, date) {
+  try {
+    const bindings = await getGitRepoBindings();
+    const repoPath = matchRepoPath(ticketKey, bindings);
+    if (!repoPath) return [];
+    return await gitlog.getCommits(repoPath, date);
+  } catch (err) {
+    console.error("[git-commits]", err);
+    return [];
+  }
+}
+
+// This ticket's own past descriptions, most recent first, deduped — pulled
+// from the local worklog cache (last CACHE_MAX_DAYS days) so the model
+// matches how this user actually phrases entries on this ticket instead of
+// writing generic filler. No extra API call: the cache is already populated
+// by ordinary use of the daily/month views.
+async function getPastDescriptionsForTicket(ticketKey, limit = 5) {
+  const cache = await getWorklogCache();
+  const dates = Object.keys(cache).sort().reverse();
+  const seen = new Set();
+  const result = [];
+
+  for (const date of dates) {
+    const worklogs = cache[date]?.worklogs;
+    if (!worklogs) continue;
+    for (const log of worklogs) {
+      if (log.ticketKey !== ticketKey) continue;
+      const comment = (log.comment || "").trim();
+      if (!comment || seen.has(comment)) continue;
+      seen.add(comment);
+      result.push(comment);
+      if (result.length >= limit) return result;
+    }
+  }
+  return result;
+}
+
+async function generateAiSuggestion() {
+  if (isGeneratingSuggestion) return;
+  if (!selectedTicket) {
+    showStatus("Select a ticket first", "error");
+    return;
+  }
+
+  isGeneratingSuggestion = true;
+  elements.aiSuggestBtn.disabled = true;
+  const originalText = elements.aiSuggestBtn.textContent;
+  elements.aiSuggestBtn.textContent = "生成中…";
+
+  try {
+    const pastDescriptions = await getPastDescriptionsForTicket(selectedTicket.key);
+    const gitCommits = await getGitCommitsForTicket(selectedTicket.key, elements.workDate.value);
+    const duration = calculateDurationMinutes();
+    const durationLabel = duration > 0 ? formatMinutes(duration) : "（尚未設定）";
+
+    const suggestion = await withTimeout(
+      suggestDescription({
+        ticketKey: selectedTicket.key,
+        ticketSummary: selectedTicket.summary,
+        durationLabel,
+        pastDescriptions,
+        gitCommits
+      }),
+      AI_SUGGEST_TIMEOUT_MS,
+      "AI 建議逾時 — 確認 Ollama 是否還在跑，或稍後再試一次"
+    );
+
+    elements.worklogDesc.value = suggestion;
+    elements.worklogDesc.focus();
+  } catch (err) {
+    console.error("[ai-suggest]", err);
+    const detail = sanitizeString((err && err.message) || String(err), 200);
+    const hint = err instanceof OllamaError
+      ? detail
+      : `${detail}（確認本機 Ollama 已啟動、且 OLLAMA_ORIGINS 允許這個擴充功能）`;
+    showStatus(`AI 建議失敗: ${hint}`, "error");
+  } finally {
+    isGeneratingSuggestion = false;
+    elements.aiSuggestBtn.disabled = false;
+    elements.aiSuggestBtn.textContent = originalText;
+  }
 }
 
 // ===== Last Unlogged Day =====

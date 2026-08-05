@@ -1,5 +1,5 @@
 {
-  "manifest_version": 2,
+  "manifest_version": 3,
   "name": "Simple Jira Worklog",
   "version": "1.0.0",
   "description": "Track work hours and log time to Jira Cloud tickets. View daily logged time, search tickets, and submit worklogs directly from your browser.",
@@ -12,10 +12,15 @@
   "permissions": [
     "storage",
     "nativeMessaging",
-    "*://*.atlassian.net/*",
-    "*://*.jira.com/*"
+    "sidePanel"
   ],
-  "browser_action": {
+  "host_permissions": [
+    "*://*.atlassian.net/*",
+    "*://*.jira.com/*",
+    "http://localhost:11434/*",
+    "http://127.0.0.1:11434/*"
+  ],
+  "action": {
     "default_icon": {
       "16": "icons/icon-16.svg",
       "32": "icons/icon-32.svg",
@@ -24,11 +29,12 @@
     "default_title": "Simple Jira Worklog",
     "default_popup": "popup/popup.html"
   },
+  "side_panel": {
+    "default_path": "popup/popup.html"
+  },
   "background": {
-    "scripts": [
-      "compat.js",
-      "background.js"
-    ]
+    "service_worker": "background.js",
+    "scripts": ["compat.js", "background.js"]
   },
   "browser_specific_settings": {
     "gecko": {

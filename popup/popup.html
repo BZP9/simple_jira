@@ -89,6 +89,23 @@
           </div>
         </div>
         <div class="settings-group">
+          <label class="settings-toggle-label">
+            <input type="checkbox" id="ai-suggest-enabled">
+            <span>AI 建議描述（本機 Ollama）</span>
+          </label>
+          <div class="wiggle-input-group" id="ai-suggest-input-group" style="display: none;">
+            <label for="ai-model">Model</label>
+            <input type="text" id="ai-model" class="target-input" value="gemma4:latest" maxlength="100" placeholder="gemma4:latest" autocomplete="off">
+          </div>
+        </div>
+        <div class="settings-group">
+          <label>Git repos for AI suggestion (per ticket)</label>
+          <div id="git-repo-list" class="git-repo-list"></div>
+          <div id="git-repo-status" class="calendar-ticket-state">
+            Bind a ticket to a repo from the log view — select the ticket, then use the git link prompt under it.
+          </div>
+        </div>
+        <div class="settings-group">
           <label>Calendar import (macOS)</label>
           <div id="calendar-settings-body">
             <div id="calendar-access-status" class="calendar-access">Checking…</div>
@@ -177,6 +194,16 @@
             <button id="pin-ticket" class="btn-icon btn-pin" title="Pin this ticket">&#9744;</button>
             <button id="clear-ticket" class="btn-icon" title="Clear selection">×</button>
           </div>
+          <div id="git-repo-indicator" class="git-repo-indicator" style="display: none;">
+            <span id="git-repo-indicator-text"></span>
+            <div id="git-repo-quickbind" class="git-repo-quickbind" style="display: none;">
+              <select id="git-repo-quickpick"></select>
+              <div id="git-repo-newpath-row" class="git-repo-newpath-row" style="display: none;">
+                <input type="text" id="git-repo-newpath-input" class="target-input" placeholder="/path/to/repo" autocomplete="off">
+                <button id="git-repo-newpath-confirm" class="btn btn-secondary">Link</button>
+              </div>
+            </div>
+          </div>
 
           <!-- Collapsed time summary; tap to reveal the editor -->
           <button type="button" id="time-chip" class="time-chip">
@@ -217,7 +244,10 @@
           <div class="form-group">
             <div class="desc-label-row">
               <label for="worklog-desc">Description</label>
-              <button id="save-desc-preset" class="btn-save-preset" title="Save current description as a quick-fill preset">+ Save as preset</button>
+              <div class="desc-label-actions">
+                <button id="ai-suggest-btn" class="btn-save-preset" title="AI 建議描述（本機 Ollama，不會送出票內容到外部）" style="display: none;">✨ AI 建議</button>
+                <button id="save-desc-preset" class="btn-save-preset" title="Save current description as a quick-fill preset">+ Save as preset</button>
+              </div>
             </div>
             <textarea id="worklog-desc" rows="2" placeholder="What did you work on?"></textarea>
             <div id="preset-descriptions" class="preset-descriptions"></div>
