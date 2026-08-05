@@ -1,6 +1,17 @@
 // Simple Jira Worklog - Background Script
 "use strict";
 
+// manifest.json lists background.scripts (compat.js, then this file) for
+// Firefox, which still runs a classic non-persistent event page under MV3 —
+// compat.js has already run by the time this executes there, same as MV2.
+// Chrome instead uses background.service_worker, which loads only this one
+// file, so compat.js never gets a chance to run as a separate script; pull
+// it in here. importScripts only exists inside an actual service worker, so
+// this is a no-op on Firefox's path (browser is already defined there too).
+if (typeof globalThis.browser === "undefined" && typeof importScripts === "function") {
+  importScripts("compat.js");
+}
+
 console.log("Simple Jira Worklog extension loaded");
 
 // Constants

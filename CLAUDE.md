@@ -1,7 +1,7 @@
 # Simple Jira Worklog
 
-Firefox MV2 extension. Logs time to Jira Cloud, and imports macOS Calendar
-meetings through a native messaging host.
+Manifest V3 extension, built for Firefox and Chromium. Logs time to Jira
+Cloud, and imports macOS Calendar meetings through a native messaging host.
 
 Tests: `node --test tests/*.test.mjs` (pure logic only — no browser, Mac, or Jira needed)
 
@@ -30,9 +30,24 @@ Every code path must end in one of: a result, or a message the user can read.
 
 Code targets the Firefox `browser.*` promise API. `compat.js` shims it onto
 Chromium's callback-style `chrome.*` (Chrome, Edge, Brave) and **must load
-first in every context** — first entry in `background.scripts`, and a classic
-`<script>` before the module in `popup.html`. Without it Chromium dies on
-`browser is not defined`.
+first in every context**, but MV3 background loading differs by browser, so
+`manifest.json` declares both keys under `background`:
+
+- `service_worker: "background.js"` — what Chrome actually uses. A service
+  worker is a single file with no way to list compat.js separately, so
+  `background.js` opens with an `importScripts("compat.js")` guard that only
+  fires when `browser` isn't already defined and `importScripts` exists
+  (i.e. only on this path).
+- `scripts: ["compat.js", "background.js"]` — what Firefox uses instead (a
+  non-persistent event page, not a true service worker). compat.js runs
+  first as its own script here, same as MV2, so the guard above is a no-op.
+
+In `popup.html` it's simpler: a classic `<script>` for compat.js before the
+module. Skip any of this and Chromium dies on `browser is not defined`.
+
+The service worker is not persistent — it can be unloaded between messages
+at any time. `background.js` holds no in-memory state across calls; every
+cache and setting lives in `storage.local`, read fresh per message.
 
 Calendar import on Chromium additionally needs the extension id in the native
 host manifest: `native/install.sh --chromium-id <id>` (read it from
